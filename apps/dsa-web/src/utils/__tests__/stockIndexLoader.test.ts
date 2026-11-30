@@ -11,6 +11,7 @@ import {
   getPopularStocks,
   groupStocksByMarket,
 } from '../stockIndexLoader';
+import { searchStocks } from '../searchStocks';
 import type { StockIndexItem } from '../../types/stockIndex';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 
@@ -120,6 +121,24 @@ describe('stockIndexLoader', () => {
       expect(result.data[0].canonicalCode).toBe('600519.SH');
       expect(result.data[0].nameZh).toBe('贵州茅台');
     });
+
+    test.each([{ aliases: [] }, { aliases: ['闻泰科技'] }])(
+      'resolves 闻泰科技 with upstream aliases $aliases', async ({ aliases }) => {
+        mockFetch.mockResolvedValueOnce({
+          ok: true,
+          json: async () => [
+            ['600745.SH', '600745', '*ST闻泰', 'wentai', 'wt', aliases, 'CN', 'stock', true, 100],
+          ],
+        });
+
+        const { data } = await loadStockIndex();
+
+        expect(data[0].aliases).toEqual(['闻泰科技']);
+        expect(searchStocks('闻泰科技', data)).toMatchObject([
+          { canonicalCode: '600745.SH', displayCode: '600745', market: 'CN', matchType: 'exact' },
+        ]);
+      },
+    );
 
     test('returns fallback mode on network error', async () => {
       mockFetch.mockRejectedValueOnce(new Error('Network error'));

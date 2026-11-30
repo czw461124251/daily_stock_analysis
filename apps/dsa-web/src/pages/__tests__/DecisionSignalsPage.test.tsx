@@ -147,6 +147,16 @@ const stockIndexItems: StockIndexItem[] = [
     active: true,
     popularity: 80,
   },
+  {
+    canonicalCode: '600745.SH',
+    displayCode: '600745',
+    nameZh: '*ST闻泰',
+    aliases: ['闻泰科技'],
+    market: 'CN',
+    assetType: 'stock',
+    active: true,
+    popularity: 75,
+  },
 ];
 
 const stockBarResponse: StockBarResponse = {
@@ -1039,6 +1049,45 @@ describe('DecisionSignalsPage', () => {
         limit: 5,
       });
     });
+  });
+
+  it.each(['button', 'Enter'])('resolves a former stock name and displays empty results after submitting by %s', async (method) => {
+    vi.mocked(decisionSignalsApi.getLatest).mockResolvedValueOnce(listResponse([]));
+    vi.mocked(decisionSignalsApi.list).mockResolvedValueOnce(listResponse()).mockResolvedValueOnce(listResponse([]));
+    renderPage();
+    await screen.findByText('最近分析');
+
+    const input = screen.getByLabelText('当前股票');
+    fireEvent.change(input, { target: { value: '闻泰科技' } });
+    if (method === 'Enter') {
+      fireEvent.keyDown(input, { key: 'Enter' });
+    } else {
+      fireEvent.click(screen.getByRole('button', { name: '查看股票' }));
+    }
+
+    expect(decisionSignalsApi.getLatest).toHaveBeenCalledWith('600745.SH', { market: 'cn', limit: 5 });
+    expect(decisionSignalsApi.list).toHaveBeenLastCalledWith(expect.objectContaining({ stockCode: '600745.SH', market: 'cn' }));
+    expect(screen.getByText('当前查看：600745 / *ST闻泰 / cn')).toBeInTheDocument();
+    const emptyLatest = await screen.findByText('暂无最新有效信号');
+    const emptyTimeline = await screen.findByText('暂无时间线信号');
+    const stats = screen.getByRole('heading', { name: '信号表现统计' });
+    expect(emptyLatest.compareDocumentPosition(stats) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(emptyTimeline.compareDocumentPosition(stats) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('shows a local validation error without sending an unrecognized name to the signal APIs', async () => {
+    renderPage();
+    await screen.findByText('最近分析');
+
+    submitCurrentStock('不存在的股票名称');
+
+    expect(screen.getByRole('alert')).toHaveTextContent('未找到匹配的股票');
+    expect(decisionSignalsApi.getLatest).not.toHaveBeenCalled();
+    expect(decisionSignalsApi.list).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('尚未选择当前股票。')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('当前股票'), { target: { value: '600745' } });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('submits the main stock context once and keeps the applied context separate from the draft', async () => {

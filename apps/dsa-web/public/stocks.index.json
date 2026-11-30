@@ -973,7 +973,7 @@
 ["600742.SH","600742","富维股份","fuweigufen","fwgf",[],"CN","stock",true,100],
 ["600743.SH","600743","华远控股","huayuankonggu","hykg",[],"CN","stock",true,100],
 ["600744.SH","600744","华银电力","huayindianli","hydl",[],"CN","stock",true,100],
-["600745.SH","600745","*ST闻泰","wentai","wt",[],"CN","stock",true,100],
+["600745.SH","600745","*ST闻泰","wentai","wt",["闻泰科技"],"CN","stock",true,100],
 ["600746.SH","600746","江苏索普","jiangsusuopu","jssp",[],"CN","stock",true,100],
 ["600748.SH","600748","上实发展","shangshifazhan","ssfz",[],"CN","stock",true,100],
 ["600749.SH","600749","西藏旅游","xizanglvyou","xzly",[],"CN","stock",true,100],

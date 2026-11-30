@@ -54,7 +54,9 @@ import {
 } from '../utils/decisionSignalLabels';
 import { getDecisionProfile } from '../utils/decisionSignalProfile';
 import { parseDecisionSignalDate } from '../utils/decisionSignalTime';
-import { areStockCodesEquivalent } from '../utils/stockCode';
+import { searchStocks } from '../utils/searchStocks';
+import { areStockCodesEquivalent, normalizeStockCode } from '../utils/stockCode';
+import { looksLikeStockCode } from '../utils/validation';
 
 const PAGE_SIZE = 20;
 const TIMELINE_PAGE_SIZE = 100;
@@ -389,7 +391,7 @@ function formatStatPercent(value: number | null | undefined): string {
 const DecisionSignalsPage: React.FC = () => {
   const { t } = useUiLanguage();
   const actionLabels = useMemo(() => buildDecisionActionLabelMap(t), [t]);
-  const { index: stockIndex } = useStockIndex();
+  const { index: stockIndex, loading: stockIndexLoading, fallback: stockIndexUnavailable } = useStockIndex();
   const [filters, setFilters] = useState<ListFilters>(() => getInitialFilters());
   const [appliedFilters, setAppliedFilters] = useState<ListFilters>(() => getInitialFilters());
   const [page, setPage] = useState(1);
@@ -404,6 +406,7 @@ const DecisionSignalsPage: React.FC = () => {
   const [statsLoading, setStatsLoading] = useState(true);
   const [statsError, setStatsError] = useState<ParsedApiError | null>(null);
   const [stockDraft, setStockDraft] = useState('');
+  const [stockDraftError, setStockDraftError] = useState<UiTextKey | null>(null);
   const [activeStockContext, setActiveStockContext] = useState<StockContext | null>(null);
   const [historyCandidates, setHistoryCandidates] = useState<StockCandidate[]>([]);
   const [historyCandidatesLoaded, setHistoryCandidatesLoaded] = useState(false);
@@ -441,6 +444,7 @@ const DecisionSignalsPage: React.FC = () => {
   const selectedSignalIdRef = useRef<number | null>(null);
   const statusUpdateInFlightRef = useRef(false);
   const timelineMarketSourceRef = useRef<TimelineMarketSource>(null);
+  const latestResultRef = useRef<HTMLDivElement>(null);
 
   const popularCandidates = useMemo(
     () => toPopularCandidates(stockIndex, STOCK_CANDIDATE_LIMIT),
@@ -849,43 +853,77 @@ const DecisionSignalsPage: React.FC = () => {
       timelineMarketSourceRef.current,
     );
     timelineMarketSourceRef.current = nextTimeline.marketSource;
+    setStockDraftError(null);
     setActiveStockContext(nextContext);
     setStockDraft(nextContext.displayCode ?? nextContext.code);
     setTimelineFilters(nextTimeline.filters);
     void loadLatestForContext(nextContext);
     void loadTimelineForContext(nextContext, nextTimeline.filters);
+    window.requestAnimationFrame(() => {
+      const result = latestResultRef.current;
+      result?.focus({ preventScroll: true });
+      result?.scrollIntoView?.({ block: 'nearest' });
+    });
   }, [activeStockContext, loadLatestForContext, loadTimelineForContext, timelineFilters]);
 
   const handleStockSubmit = useCallback((
     code: string,
     name?: string,
-    _source?: 'manual' | 'autocomplete',
+    source?: 'manual' | 'autocomplete',
     metadata?: { market?: Market; displayCode?: string },
   ) => {
     const trimmedCode = code.trim();
     if (!trimmedCode) return;
-    applyStockContext({
-      code: trimmedCode,
-      displayCode: metadata?.displayCode,
-      name,
-      market: normalizeDecisionSignalMarket(metadata?.market),
-    });
-  }, [applyStockContext]);
-
-  const handleCandidateSelect = useCallback((candidate: StockCandidate) => {
-    applyStockContext(candidate);
-  }, [applyStockContext]);
-
-  const handleStockFormSubmit = useCallback((code: string) => {
-    if (draftMatchesStockContext(code, activeStockContext)) {
+    if (source === 'autocomplete') {
+      applyStockContext({
+        code: trimmedCode,
+        displayCode: metadata?.displayCode,
+        name,
+        market: normalizeDecisionSignalMarket(metadata?.market),
+      });
+      return;
+    }
+    if (draftMatchesStockContext(trimmedCode, activeStockContext)) {
       applyStockContext(activeStockContext);
       return;
     }
-    handleStockSubmit(code);
-  }, [activeStockContext, applyStockContext, handleStockSubmit]);
+
+    const [match, secondMatch] = searchStocks(trimmedCode, stockIndex, { limit: 2 });
+    if (match?.matchType === 'exact' && match.matchField !== 'code') {
+      if (secondMatch?.matchType === 'exact') {
+        setStockDraftError('decisionSignals.stockContextAmbiguous');
+        return;
+      }
+      applyStockContext({
+        code: match.canonicalCode,
+        displayCode: match.displayCode,
+        name: match.nameZh,
+        market: normalizeDecisionSignalMarket(match.market),
+      });
+      return;
+    }
+    if (match?.matchType === 'exact' || looksLikeStockCode(normalizeStockCode(trimmedCode))) {
+      applyStockContext({ code: trimmedCode });
+      return;
+    }
+
+    if (stockIndexLoading) {
+      setStockDraftError('decisionSignals.stockContextIndexLoading');
+    } else if (stockIndexUnavailable) {
+      setStockDraftError('decisionSignals.stockContextIndexUnavailable');
+    } else {
+      setStockDraftError('decisionSignals.stockContextNotFound');
+    }
+  }, [activeStockContext, applyStockContext, stockIndex, stockIndexLoading, stockIndexUnavailable]);
+
+  const handleStockDraftChange = (value: string) => {
+    setStockDraft(value);
+    setStockDraftError(null);
+  };
 
   const handleClearStockContext = useCallback(() => {
     setStockDraft('');
+    setStockDraftError(null);
     setActiveStockContext(null);
     timelineMarketSourceRef.current = null;
     setTimelineFilters((current) => ({ ...current, market: '' }));
@@ -1180,6 +1218,134 @@ const DecisionSignalsPage: React.FC = () => {
     : null;
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
+  const stockResults = (
+    <div key="stock-results" className="space-y-5">
+      <div
+        ref={latestResultRef}
+        role="region"
+        aria-label={t('decisionSignals.latestTitle')}
+        tabIndex={-1}
+        className="scroll-mb-48"
+      >
+        <Card title={t('decisionSignals.latestTitle')} subtitle={t('decisionSignals.latestDescription')} padding="md">
+          {!activeStockContext ? (
+            <EmptyState
+              className="border-none bg-transparent py-6 shadow-none"
+              title={t('decisionSignals.stockContextGuideTitle')}
+              description={t('decisionSignals.stockContextGuideDescription')}
+              icon={<Activity className="h-6 w-6" />}
+            />
+          ) : null}
+          {latestError ? <ApiErrorAlert className="mt-3" error={latestError} /> : null}
+          {latestSearched && !latestLoading && !latestError && latestItems.length === 0 ? (
+            <EmptyState
+              className="mt-4 border-none bg-transparent py-6 shadow-none"
+              title={t('decisionSignals.noLatestTitle')}
+              description={t('decisionSignals.noLatestDescription')}
+              icon={<Activity className="h-6 w-6" />}
+            />
+          ) : null}
+          {latestLoading ? <p className="mt-3 text-sm text-secondary-text">{t('common.loading')}...</p> : null}
+          {latestItems.length > 0 ? (
+            <div className="mt-4 grid gap-3 lg:grid-cols-2">
+              {latestItems.map((item) => (
+                <DecisionSignalCard
+                  key={item.id}
+                  item={item}
+                  onSelect={(selectedItem) => setSelected({ source: 'latest', item: selectedItem })}
+                  selected={selected?.item.id === item.id}
+                />
+              ))}
+            </div>
+          ) : null}
+        </Card>
+      </div>
+
+      <Card title={t('decisionSignals.timelineTitle')} subtitle={t('decisionSignals.timelineDescription')} padding="md">
+        <form className="grid gap-3 md:grid-cols-5" onSubmit={handleTimelineSearch}>
+          <select
+            className="input-surface input-focus-glow h-11 rounded-xl border bg-transparent px-3 text-sm"
+            value={timelineFilters.market}
+            onChange={(event) => {
+              const market = event.target.value as TimelineFilters['market'];
+              timelineMarketSourceRef.current = market ? 'user' : null;
+              setTimelineFilters((current) => ({ ...current, market }));
+            }}
+            aria-label={t('decisionSignals.timelineMarket')}
+          >
+            <option value="">{t('decisionSignals.allMarkets')}</option>
+            {MARKET_OPTIONS.map((market) => (
+              <option key={market} value={market}>{getDecisionSignalMarketLabel(market, t)}</option>
+            ))}
+          </select>
+          <select
+            className="input-surface input-focus-glow h-11 rounded-xl border bg-transparent px-3 text-sm"
+            value={timelineFilters.range}
+            onChange={(event) => setTimelineFilters((current) => ({ ...current, range: event.target.value as TimelineRange }))}
+            aria-label={t('decisionSignals.timelineRange')}
+          >
+            <option value="30d">{t('decisionSignals.timelineRange.30d')}</option>
+            <option value="90d">{t('decisionSignals.timelineRange.90d')}</option>
+            <option value="180d">{t('decisionSignals.timelineRange.180d')}</option>
+          </select>
+          <select
+            className="input-surface input-focus-glow h-11 rounded-xl border bg-transparent px-3 text-sm"
+            value={timelineFilters.status}
+            onChange={(event) => setTimelineFilters((current) => ({ ...current, status: event.target.value as TimelineStatusFilter }))}
+            aria-label={t('decisionSignals.timelineStatus')}
+          >
+            <option value="all">{t('decisionSignals.timelineStatus.all')}</option>
+            <option value="active">{t('decisionSignals.timelineStatus.active')}</option>
+          </select>
+          <select
+            className="input-surface input-focus-glow h-11 rounded-xl border bg-transparent px-3 text-sm"
+            value={timelineFilters.decisionProfile}
+            onChange={(event) => setTimelineFilters((current) => ({
+              ...current,
+              decisionProfile: event.target.value as TimelineFilters['decisionProfile'],
+            }))}
+            aria-label={t('decisionSignals.timelineProfile')}
+          >
+            <option value="">{t('decisionSignals.allProfiles')}</option>
+            {REASSESS_PROFILES.map((profile) => (
+              <option key={profile} value={profile}>
+                {t(`decisionSignals.profile.${profile}` as UiTextKey)}
+              </option>
+            ))}
+            <option value="unknown">{t('decisionSignals.profile.unknown')}</option>
+          </select>
+          <button
+            type="submit"
+            className="btn-secondary inline-flex h-11 items-center justify-center gap-2"
+            disabled={timelineLoading || !activeStockContext?.code}
+          >
+            <Search className="h-4 w-4" />
+            {t('decisionSignals.timelineSearch')}
+          </button>
+        </form>
+        <div className="mt-4">
+          {!timelineSearched ? (
+            <EmptyState
+              className="border-none bg-transparent py-6 shadow-none"
+              title={activeStockContext ? t('decisionSignals.timelineGuideTitle') : t('decisionSignals.stockContextGuideTitle')}
+              description={activeStockContext ? t('decisionSignals.timelineGuideDescription') : t('decisionSignals.stockContextGuideDescription')}
+              icon={<Activity className="h-6 w-6" />}
+            />
+          ) : (
+            <DecisionSignalTimeline
+              items={timelineItems}
+              selectedId={selected?.item.id ?? null}
+              loading={timelineLoading}
+              error={timelineError?.message ?? null}
+              truncated={timelineTruncated}
+              onSelect={(selectedItem) => setSelected({ source: 'timeline', item: selectedItem })}
+            />
+          )}
+        </div>
+      </Card>
+    </div>
+  );
+
   return (
     <AppPage>
       <div className="space-y-5">
@@ -1208,13 +1374,13 @@ const DecisionSignalsPage: React.FC = () => {
             className="flex flex-col gap-3 md:flex-row"
             onSubmit={(event) => {
               event.preventDefault();
-              handleStockFormSubmit(stockDraft);
+              handleStockSubmit(stockDraft);
             }}
           >
             <div className="min-w-0 flex-1">
               <StockAutocomplete
                 value={stockDraft}
-                onChange={setStockDraft}
+                onChange={handleStockDraftChange}
                 onSubmit={handleStockSubmit}
                 placeholder={t('decisionSignals.stockContextPlaceholder')}
                 ariaLabel={t('decisionSignals.stockContextInput')}
@@ -1238,8 +1404,11 @@ const DecisionSignalsPage: React.FC = () => {
             </button>
           </form>
 
+          {stockDraftError ? (
+            <p className="mt-3 text-sm text-danger" role="alert">{t(stockDraftError)}</p>
+          ) : null}
           {activeStockLabel ? (
-            <p className="mt-3 text-sm text-secondary-text">
+            <p className="mt-3 text-sm text-secondary-text" role="status">
               {t('decisionSignals.stockContextCurrent', { stock: activeStockLabel })}
             </p>
           ) : (
@@ -1259,7 +1428,7 @@ const DecisionSignalsPage: React.FC = () => {
                     key={`${candidate.source}:${getCandidateKey(candidate)}`}
                     type="button"
                     className="rounded-full border border-border/70 bg-elevated/40 px-3 py-1.5 text-sm text-foreground transition-colors hover:border-primary/60 hover:text-primary"
-                    onClick={() => handleCandidateSelect(candidate)}
+                    onClick={() => applyStockContext(candidate)}
                   >
                     <span className="font-mono">{candidate.displayCode ?? candidate.code}</span>
                     {candidate.name ? <span className="ml-1 text-secondary-text">{candidate.name}</span> : null}
@@ -1272,6 +1441,8 @@ const DecisionSignalsPage: React.FC = () => {
             <p className="mt-4 text-sm text-secondary-text">{t('decisionSignals.stockContextNoCandidates')}</p>
           ) : null}
         </Card>
+
+        {activeStockContext ? stockResults : null}
 
         <Card padding="md">
           <form className="grid gap-3 md:grid-cols-3 xl:grid-cols-7" onSubmit={handleApplyFilters}>
@@ -1407,121 +1578,7 @@ const DecisionSignalsPage: React.FC = () => {
           )}
         </Card>
 
-        <Card title={t('decisionSignals.latestTitle')} subtitle={t('decisionSignals.latestDescription')} padding="md">
-          {!activeStockContext ? (
-            <EmptyState
-              className="border-none bg-transparent py-6 shadow-none"
-              title={t('decisionSignals.stockContextGuideTitle')}
-              description={t('decisionSignals.stockContextGuideDescription')}
-              icon={<Activity className="h-6 w-6" />}
-            />
-          ) : null}
-          {latestError ? <ApiErrorAlert className="mt-3" error={latestError} /> : null}
-          {latestSearched && !latestLoading && !latestError && latestItems.length === 0 ? (
-            <EmptyState
-              className="mt-4 border-none bg-transparent py-6 shadow-none"
-              title={t('decisionSignals.noLatestTitle')}
-              description={t('decisionSignals.noLatestDescription')}
-              icon={<Activity className="h-6 w-6" />}
-            />
-          ) : null}
-          {latestLoading ? <p className="mt-3 text-sm text-secondary-text">{t('common.loading')}...</p> : null}
-          {latestItems.length > 0 ? (
-            <div className="mt-4 grid gap-3 lg:grid-cols-2">
-              {latestItems.map((item) => (
-                <DecisionSignalCard
-                  key={item.id}
-                  item={item}
-                  onSelect={(selectedItem) => setSelected({ source: 'latest', item: selectedItem })}
-                  selected={selected?.item.id === item.id}
-                />
-              ))}
-            </div>
-          ) : null}
-        </Card>
-
-        <Card title={t('decisionSignals.timelineTitle')} subtitle={t('decisionSignals.timelineDescription')} padding="md">
-          <form className="grid gap-3 md:grid-cols-5" onSubmit={handleTimelineSearch}>
-            <select
-              className="input-surface input-focus-glow h-11 rounded-xl border bg-transparent px-3 text-sm"
-              value={timelineFilters.market}
-              onChange={(event) => {
-                const market = event.target.value as TimelineFilters['market'];
-                timelineMarketSourceRef.current = market ? 'user' : null;
-                setTimelineFilters((current) => ({ ...current, market }));
-              }}
-              aria-label={t('decisionSignals.timelineMarket')}
-            >
-              <option value="">{t('decisionSignals.allMarkets')}</option>
-              {MARKET_OPTIONS.map((market) => (
-                <option key={market} value={market}>{getDecisionSignalMarketLabel(market, t)}</option>
-              ))}
-            </select>
-            <select
-              className="input-surface input-focus-glow h-11 rounded-xl border bg-transparent px-3 text-sm"
-              value={timelineFilters.range}
-              onChange={(event) => setTimelineFilters((current) => ({ ...current, range: event.target.value as TimelineRange }))}
-              aria-label={t('decisionSignals.timelineRange')}
-            >
-              <option value="30d">{t('decisionSignals.timelineRange.30d')}</option>
-              <option value="90d">{t('decisionSignals.timelineRange.90d')}</option>
-              <option value="180d">{t('decisionSignals.timelineRange.180d')}</option>
-            </select>
-            <select
-              className="input-surface input-focus-glow h-11 rounded-xl border bg-transparent px-3 text-sm"
-              value={timelineFilters.status}
-              onChange={(event) => setTimelineFilters((current) => ({ ...current, status: event.target.value as TimelineStatusFilter }))}
-              aria-label={t('decisionSignals.timelineStatus')}
-            >
-              <option value="all">{t('decisionSignals.timelineStatus.all')}</option>
-              <option value="active">{t('decisionSignals.timelineStatus.active')}</option>
-            </select>
-            <select
-              className="input-surface input-focus-glow h-11 rounded-xl border bg-transparent px-3 text-sm"
-              value={timelineFilters.decisionProfile}
-              onChange={(event) => setTimelineFilters((current) => ({
-                ...current,
-                decisionProfile: event.target.value as TimelineFilters['decisionProfile'],
-              }))}
-              aria-label={t('decisionSignals.timelineProfile')}
-            >
-              <option value="">{t('decisionSignals.allProfiles')}</option>
-              {REASSESS_PROFILES.map((profile) => (
-                <option key={profile} value={profile}>
-                  {t(`decisionSignals.profile.${profile}` as UiTextKey)}
-                </option>
-              ))}
-              <option value="unknown">{t('decisionSignals.profile.unknown')}</option>
-            </select>
-            <button
-              type="submit"
-              className="btn-secondary inline-flex h-11 items-center justify-center gap-2"
-              disabled={timelineLoading || !activeStockContext?.code}
-            >
-              <Search className="h-4 w-4" />
-              {t('decisionSignals.timelineSearch')}
-            </button>
-          </form>
-          <div className="mt-4">
-            {!timelineSearched ? (
-              <EmptyState
-                className="border-none bg-transparent py-6 shadow-none"
-                title={activeStockContext ? t('decisionSignals.timelineGuideTitle') : t('decisionSignals.stockContextGuideTitle')}
-                description={activeStockContext ? t('decisionSignals.timelineGuideDescription') : t('decisionSignals.stockContextGuideDescription')}
-                icon={<Activity className="h-6 w-6" />}
-              />
-            ) : (
-              <DecisionSignalTimeline
-                items={timelineItems}
-                selectedId={selected?.item.id ?? null}
-                loading={timelineLoading}
-                error={timelineError?.message ?? null}
-                truncated={timelineTruncated}
-                onSelect={(selectedItem) => setSelected({ source: 'timeline', item: selectedItem })}
-              />
-            )}
-          </div>
-        </Card>
+        {!activeStockContext ? stockResults : null}
 
         {error ? (
           <ApiErrorAlert

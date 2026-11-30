@@ -5,9 +5,11 @@
  */
 
 import type { StockIndexData, StockIndexItem, StockIndexTuple } from '../types/stockIndex';
+import stockNameAliases from '../data/stockNameAliases.json';
 import { INDEX_FIELD } from './stockIndexFields';
 
 const STOCK_INDEX_LOAD_TIMEOUT_MS = 10_000;
+const stockNameAliasesByCode: Readonly<Record<string, readonly string[] | undefined>> = stockNameAliases;
 
 export interface IndexLoadResult {
   /** Index data */
@@ -49,10 +51,13 @@ export async function loadStockIndex(): Promise<IndexLoadResult> {
       ? unpackTuples(data as StockIndexTuple[])
       : data as StockIndexItem[];
 
-    // Registered index rows flow to autocomplete/search/group consumers. The
-    // per-consumer gates (popular keeps stock-only) are enforced by each
-    // consumer, not by a global filter here.
-    const visibleItems = items;
+    // The server may serve a newer upstream index without our local aliases.
+    const visibleItems = items.map(item => {
+      const newAliases = stockNameAliasesByCode[item.canonicalCode]?.filter(
+        alias => alias !== item.nameZh && !item.aliases?.includes(alias),
+      );
+      return newAliases?.length ? { ...item, aliases: [...(item.aliases ?? []), ...newAliases] } : item;
+    });
 
     return {
       data: visibleItems,

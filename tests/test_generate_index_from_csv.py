@@ -356,6 +356,17 @@ class TestNormalizeStockNameForIndex:
 class TestAliases:
     """测试别名生成函数"""
 
+    def test_keeps_previous_stock_name_as_alias_by_code(self):
+        index = build_stock_index([{
+            'ts_code': '600745.SH',
+            'symbol': '600745',
+            'name': '*ST闻泰',
+            'market': 'CN',
+        }])
+
+        assert index[0]['nameZh'] == '*ST闻泰'
+        assert index[0]['aliases'] == ['闻泰科技']
+
     def test_cn_aliases(self):
         """测试 A股别名"""
         result = generate_aliases('贵州茅台', 'CN')

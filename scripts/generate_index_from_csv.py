@@ -33,6 +33,10 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.services.stock_index_remote_service import validate_stock_index_payload
 
+STOCK_NAME_ALIASES_PATH = (
+    Path(__file__).resolve().parents[1] / 'apps' / 'dsa-web' / 'src' / 'data' / 'stockNameAliases.json'
+)
+
 try:
     from pypinyin import lazy_pinyin, Style
     PYPINYIN_AVAILABLE = True
@@ -557,6 +561,7 @@ def build_stock_index(stocks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     Returns:
         Stock index entries
     """
+    stock_name_aliases = json.loads(STOCK_NAME_ALIASES_PATH.read_text(encoding='utf-8'))
     index = []
 
     for stock in stocks:
@@ -574,7 +579,7 @@ def build_stock_index(stocks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
         # Generate aliases.
         aliases = generate_aliases(name, market)
-        for alias in stock.get('aliases', []):
+        for alias in [*stock.get('aliases', []), *stock_name_aliases.get(ts_code, [])]:
             if alias != name and alias not in aliases:
                 aliases.append(alias)
 
