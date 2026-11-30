@@ -119,7 +119,7 @@ Rollback: Remove `tw` market detection, trading calendar registration, YFinance 
 - Uses a dedicated Taiwan review profile, strategy, and news queries across Chinese/English reports and Korean prompt instructions. Delayed/partial index failures and missing-data boundary disclosures appear explicitly in reports and share images (preserving all boundary items, including history/portfolio disclosures); when all indices fail, reviews use available news/templates without falling back to A-share substitutes or hallucinating a range-bound call.
 - Excludes market breadth, limit-up/down stats, institutional net-flow summaries, total turnover (renders `N/A`), sector rankings, Market Light scores, and alerts; currency displays as TWD.
 - With trading-day checks enabled, filters via `XTAI / Asia/Taipei` independently of A-share holidays; history, notifications, context, and share images carry the `tw` label.
-- `both` expands to all six markets (`cn,hk,us,jp,kr,tw`), increasing fetch/news/LLM duration; set `cn,hk,us,jp,kr` to keep prior scope. Default stays `cn` without mutating existing configs.
+- `both` expands to all eight review markets (`cn,hk,us,jp,kr,tw,au,cn_futures`), increasing fetch/news/LLM duration; set `cn,hk,us,jp,kr` to keep prior scope. Default stays `cn` without mutating existing configs.
 
 Rollback: Revert the Taiwan market-review commit and remove `tw` from configured regions; requires no DB schema changes and leaves Taiwan stock analysis untouched.
 

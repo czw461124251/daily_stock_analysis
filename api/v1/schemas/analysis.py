@@ -131,14 +131,14 @@ class MarketReviewRequest(BaseModel):
         min_length=1,
         max_length=64,
         description=(
-            "本次大盘复盘市场覆盖。合法 token 为 cn、hk、us、jp、kr、tw、au、both；"
+            "本次大盘复盘市场覆盖。合法 token 为 cn、hk、us、jp、kr、tw、au、cn_futures（国内期货）、both；"
             "both 只能单独使用，其余 token 可用逗号组合。输入会忽略大小写和 token 两侧空格、"
-            "去重并按 cn,hk,us,jp,kr,tw,au 排序；空值、空 token、未知 token、both 混用或超过 "
+            "去重并按 cn,hk,us,jp,kr,tw,au,cn_futures 排序；空值、空 token、未知 token、both 混用或超过 "
             "64 个字符会整体返回 4xx，不会部分执行。未传时使用运行时全局 MARKET_REVIEW_REGION。"
         ),
         json_schema_extra={
             "example": "cn,us",
-            "examples": ["cn", "tw", "cn,tw", "both"],
+            "examples": ["cn", "tw", "cn,tw", "cn_futures", "cn,cn_futures", "both"],
         },
     )
 

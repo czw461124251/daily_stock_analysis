@@ -14,6 +14,7 @@ import { markdownToPlainText } from '../../utils/markdown';
 import { getReportText, normalizeReportLanguage } from '../../utils/reportLanguage';
 import { Card } from '../common';
 import { Tooltip } from '../common/Tooltip';
+import { MarketReviewFuturesPanel } from './MarketReviewFuturesPanel';
 import { ReportMarkdownBody } from './ReportMarkdownBody';
 import { ShareImageButton } from './ShareImageButton';
 
@@ -60,6 +61,7 @@ type StructuredMarketData = {
   catalysts?: MarketReviewPayload['catalysts'];
   nextDayPlan?: MarketReviewPayload['nextDayPlan'];
   crossMarketNote?: MarketReviewPayload['crossMarketNote'];
+  futures?: MarketReviewPayload['futures'];
 };
 
 const isMarketReviewPayload = (value: unknown): value is MarketReviewPayload =>
@@ -177,8 +179,14 @@ const getPayloadSections = (payload?: MarketReviewPayload | null): MarketReviewS
   }
 
   const payloadTitle = normalizeHeading(payload.title || '');
+  const futuresSections = new Set([
+    ...(payload.futures?.categories?.length ? ['futures_categories'] : []),
+    ...(payload.futures?.exchanges?.length ? ['futures_exchanges'] : []),
+    ...(payload.futures?.products?.length ? ['futures_products'] : []),
+  ]);
   return (payload.sections || [])
     .filter((section: MarketReviewPayloadSection) => section.markdown?.trim())
+    .filter((section) => !section.key || !futuresSections.has(section.key))
     .filter((section: MarketReviewPayloadSection) => normalizeHeading(section.title || '') !== payloadTitle)
     .map((section, index) => ({
       id: `${section.key || index}-${normalizeHeading(section.title).replace(/[^a-z0-9\u4e00-\u9fa5]+/g, '-') || 'section'}`,
@@ -207,6 +215,7 @@ const hasStructuredMarketData = (payload?: MarketReviewPayload | null): boolean 
     || payload?.indices?.length
     || hasRankingRows(payload?.sectors)
     || hasRankingRows(payload?.concepts)
+    || payload?.futures
     || hasEnhancedInsightData(payload),
   );
 
@@ -230,6 +239,7 @@ const getStructuredMarketData = (payload?: MarketReviewPayload | null): Structur
         catalysts: marketPayload.catalysts,
         nextDayPlan: marketPayload.nextDayPlan,
         crossMarketNote: marketPayload.crossMarketNote,
+        futures: marketPayload.futures,
       }));
   }
 
@@ -249,6 +259,7 @@ const getStructuredMarketData = (payload?: MarketReviewPayload | null): Structur
     catalysts: payload.catalysts,
     nextDayPlan: payload.nextDayPlan,
     crossMarketNote: payload.crossMarketNote,
+    futures: payload.futures,
   }];
 };
 
@@ -504,10 +515,11 @@ export const MarketReviewReportView: React.FC<MarketReviewReportViewProps> = ({
   const meta = report?.meta;
   const contextPayload = report?.details?.contextSnapshot?.marketReviewPayload;
   const marketReviewPayload = providedPayload ?? (isMarketReviewPayload(contextPayload) ? contextPayload : null);
+  const isFuturesOnly = Boolean(marketReviewPayload?.futures && !marketReviewPayload.markets);
   const loadedContent = loadedMarkdown && loadedMarkdown.recordId === recordId ? loadedMarkdown.content : '';
   const content = providedContent ?? marketReviewPayload?.markdownReport ?? loadedContent;
   const error = loadError && loadError.recordId === recordId ? loadError.message : null;
-  const hasStructuredContent = Boolean(marketReviewPayload?.sections?.length || marketReviewPayload?.markets);
+  const hasStructuredContent = Boolean(marketReviewPayload?.sections?.length || marketReviewPayload?.markets || marketReviewPayload?.futures);
   const isLoading = Boolean(recordId && !providedContent && !hasStructuredContent && loadedMarkdown?.recordId !== recordId && !error);
   const displayTitle = marketReviewPayload?.rootTitle || marketReviewPayload?.title || meta?.stockName || 'Market Review';
   const structuredContent = useMemo(
@@ -691,7 +703,7 @@ export const MarketReviewReportView: React.FC<MarketReviewReportViewProps> = ({
               {displayTitle}
             </h2>
             <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-text">
-              {meta?.stockCode ? (
+              {meta?.stockCode && !isFuturesOnly ? (
                 <span className="home-accent-chip px-2 py-0.5 font-mono">{meta.stockCode}</span>
               ) : null}
               {meta?.createdAt ? <span>{new Date(meta.createdAt).toLocaleString()}</span> : null}
@@ -772,7 +784,7 @@ export const MarketReviewReportView: React.FC<MarketReviewReportViewProps> = ({
         </div>
       </Card>
 
-      {summary ? (
+      {summary && !isFuturesOnly ? (
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
           {insightCards.map(({ icon: Icon, label, value }) => (
             <Card key={label} variant="bordered" padding="sm" className="home-panel-card text-left">
@@ -835,7 +847,13 @@ export const MarketReviewReportView: React.FC<MarketReviewReportViewProps> = ({
                     </div>
                   );
                 })()}
-                {marketData.breadth ? (
+                {marketData.futures ? (
+                  <MarketReviewFuturesPanel
+                    key={`${recordId ?? ''}-${marketData.futures.fetchedAt ?? ''}`}
+                    futures={marketData.futures}
+                    language={normalizedReportLanguage}
+                  />
+                ) : marketData.breadth ? (
                   <div className="grid grid-cols-2 gap-2 text-sm md:grid-cols-4">
                     <div className="rounded-lg border border-subtle px-3 py-2.5">
                       <p className="label-uppercase">{marketReviewText.advancers}</p>

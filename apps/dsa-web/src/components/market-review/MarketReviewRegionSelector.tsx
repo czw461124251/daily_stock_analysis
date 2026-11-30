@@ -36,6 +36,7 @@ export const MarketReviewRegionSelector: React.FC<MarketReviewRegionSelectorProp
     kr: t('home.marketRegionKr'),
     tw: t('home.marketRegionTw'),
     au: t('home.marketRegionAu'),
+    cn_futures: t('home.marketRegionCnFutures'),
   };
 
   const formatRegions = (regions: MarketReviewRegion[]) => (
@@ -192,7 +193,9 @@ export const MarketReviewRegionSelector: React.FC<MarketReviewRegionSelectorProp
                       className="h-4 w-4 rounded border-border accent-primary"
                     />
                     <span>{regionLabels[region]}</span>
-                    <span className="ml-auto text-[11px] uppercase text-muted-text">{region}</span>
+                    <span className="ml-auto text-[11px] uppercase text-muted-text" aria-hidden="true">
+                      {region === 'cn_futures' ? 'CN FUT' : region}
+                    </span>
                   </label>
                 );
               })}

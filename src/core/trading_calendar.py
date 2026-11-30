@@ -23,6 +23,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 
 from src.services.market_symbol_utils import get_suffix_market
+from src.utils.market_review_region import CN_FUTURES_REVIEW_REGION, MARKET_REVIEW_REGION_ORDER
 
 logger = logging.getLogger(__name__)
 
@@ -668,7 +669,7 @@ def get_open_markets_today() -> Set[str]:
         Set of market keys that are trading today
     """
     if not _XCALS_AVAILABLE:
-        return set(MARKET_TIMEZONE)
+        return set(MARKET_REVIEW_REGION_ORDER)
     result: Set[str] = set()
     for mkt, tz_name in MARKET_TIMEZONE.items():
         try:
@@ -679,6 +680,10 @@ def get_open_markets_today() -> Set[str]:
         except Exception as e:
             logger.warning("get_open_markets_today fail-open for %s: %s", mkt, e)
             result.add(mkt)
+    # Use the mainland business day for scheduling. The exchange report date,
+    # including the night-session boundary, is determined by the futures source.
+    if "cn" in result:
+        result.add(CN_FUTURES_REVIEW_REGION)
     return result
 
 
@@ -695,9 +700,9 @@ def compute_effective_region(
     Returns:
         None: caller uses config default (check disabled)
         '': all relevant markets closed, skip market review
-        'cn' | 'hk' | 'us' | 'jp' | 'kr' | 'tw' | 'au': effective subset for today
+        Market-review code or comma-separated subset open today.
     """
-    markets = tuple(MARKET_EXCHANGE)
+    markets = MARKET_REVIEW_REGION_ORDER
     normalized = (config_region or "cn").strip().lower()
     if not normalized:
         normalized = "cn"

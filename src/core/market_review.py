@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
 """
 ===================================
-股票智能分析系统 - 大盘复盘模块（支持 A 股 / 港股 / 美股 / 日本 / 韩国 / 台股）
+股票智能分析系统 - 大盘复盘模块
 ===================================
 
 职责：
-1. 根据 MARKET_REVIEW_REGION 配置选择市场区域（cn / hk / us / jp / kr / tw / both）
+1. 根据 MARKET_REVIEW_REGION 配置选择股票市场及国内期货
 2. 执行大盘复盘分析并生成复盘报告
 3. 保存和发送复盘报告
 """
@@ -32,6 +32,7 @@ from src.services.run_diagnostics import (
 )
 from src.schemas.market_light import MARKET_LIGHT_REGIONS
 from src.utils.market_review_region import (
+    CN_FUTURES_REVIEW_REGION,
     MARKET_REVIEW_REGION_ORDER,
     normalize_market_review_region_lenient,
 )
@@ -49,6 +50,7 @@ _MARKET_REVIEW_MARKETS = (
     ('kr', 'kr_title', '韩股'),
     ('tw', 'tw_title', '台股'),
     ('au', 'au_title', '澳股'),
+    (CN_FUTURES_REVIEW_REGION, 'cn_futures_title', '国内期货'),
 )
 _MARKET_REVIEW_REGION_ORDER = MARKET_REVIEW_REGION_ORDER
 
@@ -127,6 +129,7 @@ def _get_market_review_text(language: str) -> dict[str, str]:
             "kr_title": "# Korea Market Recap",
             "tw_title": "# Taiwan Market Recap",
             "au_title": "# Australian ASX Market Recap",
+            "cn_futures_title": "# Mainland China Futures Recap",
             "separator": "> Next market recap follows",
         }
     if normalized == "ko":
@@ -140,6 +143,7 @@ def _get_market_review_text(language: str) -> dict[str, str]:
             "kr_title": "# 한국 시황 리뷰",
             "tw_title": "# 대만 시황 리뷰",
             "au_title": "# 호주 ASX 시황 리뷰",
+            "cn_futures_title": "# 중국 국내 선물 시황 리뷰",
             "separator": "> 다음 시장 시황 리뷰",
         }
     return {
@@ -152,6 +156,7 @@ def _get_market_review_text(language: str) -> dict[str, str]:
         "kr_title": "# 韩股大盘复盘",
         "tw_title": "# 台股大盘复盘",
         "au_title": "# 澳股 ASX 大盘复盘",
+        "cn_futures_title": "# 国内期货复盘",
         "separator": "> 以下为下一市场大盘复盘",
     }
 
@@ -177,6 +182,24 @@ def _resolve_market_review_regions(raw_region: Optional[str]) -> list[str]:
 
     normalized = normalize_market_review_region_lenient(raw_region) or "cn"
     return normalized.split(",")
+
+
+def _build_market_review_for_region(region: str, *, analyzer, search_service, config):
+    if region == CN_FUTURES_REVIEW_REGION:
+        from data_provider.cn_futures_fetcher import get_cn_futures_snapshot
+        from src.core.cn_futures_review import build_cn_futures_review
+
+        return build_cn_futures_review(
+            get_cn_futures_snapshot(),
+            language=getattr(config, "report_language", "zh"),
+            analyzer=analyzer,
+        )
+    return MarketAnalyzer(
+        search_service=search_service,
+        analyzer=analyzer,
+        region=region,
+        config=config,
+    ).run_daily_review_with_snapshot()
 
 
 def run_market_review(
@@ -246,13 +269,12 @@ def run_market_review(
                     mkt,
                     label,
                 )
-                mkt_analyzer = MarketAnalyzer(
+                review_result = _build_market_review_for_region(
+                    mkt,
                     search_service=search_service,
                     analyzer=analyzer,
-                    region=mkt,
                     config=runtime_config,
                 )
-                review_result = mkt_analyzer.run_daily_review_with_snapshot()
                 mkt_report = review_result.report
                 _collect_market_light_snapshot(
                     market_light_snapshots,
@@ -284,13 +306,12 @@ def run_market_review(
                 run_region,
                 label,
             )
-            market_analyzer = MarketAnalyzer(
+            review_result = _build_market_review_for_region(
+                run_region,
                 search_service=search_service,
                 analyzer=analyzer,
-                region=run_region,
                 config=runtime_config,
             )
-            review_result = market_analyzer.run_daily_review_with_snapshot()
             review_report = review_result.report
             market_light_snapshots = {}
             _collect_market_light_snapshot(
@@ -325,7 +346,8 @@ def run_market_review(
             if save_report_file:
                 # 保存报告到文件
                 date_str = datetime.now().strftime('%Y%m%d')
-                report_filename = f"market_review_{date_str}.md"
+                suffix = f"_{CN_FUTURES_REVIEW_REGION}" if persist_region == CN_FUTURES_REVIEW_REGION else ""
+                report_filename = f"market_review{suffix}_{date_str}.md"
                 filepath = notifier.save_report_to_file(
                     markdown_report,
                     report_filename
@@ -889,6 +911,8 @@ def _persist_market_review_history(
             stock_name = "大盘复盘"
             operation_advice = "查看复盘"
             trend_prediction = "大盘复盘"
+        if region == CN_FUTURES_REVIEW_REGION:
+            stock_name = _get_market_review_market_heading(report_language, region)
 
         result = AnalysisResult(
             code=MARKET_REVIEW_HISTORY_CODE,
@@ -920,6 +944,7 @@ def _persist_market_review_history(
             region=region,
             report_language=report_language,
             diagnostic_snapshot=diagnostic_snapshot,
+            futures=(market_review_payload or {}).get("futures"),
         )
 
         db = DatabaseManager.get_instance()
@@ -970,6 +995,7 @@ def _build_market_review_context_overview(
     region: str,
     report_language: str,
     diagnostic_snapshot: Optional[Dict[str, Any]],
+    futures: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Build a low-sensitivity overview block for market-review run-flow rendering."""
     warnings: list[str] = []
@@ -997,6 +1023,17 @@ def _build_market_review_context_overview(
         else "시황 리뷰" if report_language == "ko"
         else "大盘复盘"
     )
+    status = "available"
+    if region == CN_FUTURES_REVIEW_REGION:
+        label = _get_market_review_market_heading(report_language, region)
+        if isinstance(futures, dict):
+            status = {"partial": "partial", "unavailable": "fetch_failed"}.get(
+                futures.get("status"), "available",
+            )
+    if status != "available":
+        counts["available"] = 0
+        counts[status] = 1
+        warnings.append("cn_futures_coverage_incomplete")
     return {
         "pack_version": "market_review/1.0",
         "created_at": datetime.now().isoformat(),
@@ -1009,7 +1046,7 @@ def _build_market_review_context_overview(
             {
                 "key": MARKET_REVIEW_REPORT_TYPE,
                 "label": label,
-                "status": "available",
+                "status": status,
                 "source": MARKET_REVIEW_REPORT_TYPE,
                 "warnings": warnings,
                 "missing_reasons": [],
@@ -1019,11 +1056,11 @@ def _build_market_review_context_overview(
         "warnings": warnings,
         "metadata": metadata,
         "data_quality": {
-            "level": "good",
-            "overall_score": 100,
-            "available": 1,
+            "level": {"available": "good", "partial": "limited", "fetch_failed": "poor"}[status],
+            "overall_score": {"available": 100, "partial": 50, "fetch_failed": 0}[status],
+            "available": counts["available"],
             "total": 1,
-            "missing": 0,
+            "missing": counts["fetch_failed"],
         },
     }
 

@@ -1,6 +1,7 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { AnalysisReport, MarketReviewPayload } from '../../../types/analysis';
+import { toCamelCase } from '../../../api/utils';
 import { MarketReviewReportView } from '../MarketReviewReportView';
 
 vi.mock('../../../api/history', () => ({
@@ -106,6 +107,63 @@ const noBreadthMarketReviewPayload: MarketReviewPayload = {
 };
 
 describe('MarketReviewReportView', () => {
+  it('renders historical futures coverage and filters all contract rows without repeating exported product tables', () => {
+    const report = toCamelCase<AnalysisReport>({
+      meta: { id: 12, stock_code: 'MARKET', report_type: 'market_review' },
+      summary: { sentiment_score: 50 },
+      details: {
+        context_snapshot: {
+          market_review_payload: {
+            region: 'cn_futures',
+            title: '国内期货复盘',
+            futures: {
+              status: 'partial',
+              trading_date: '2026-11-30',
+              coverage: { missing_exchanges: ['GFEX'] },
+              categories: [{ key: 'commodity', label: '商品期货', product_count: 1, up_count: 1, down_count: 0, flat_count: 0, missing_count: 0 }],
+              exchanges: [{ key: 'SHFE', label: '上海期货交易所', product_count: 1, up_count: 1, down_count: 0, flat_count: 0, missing_count: 0 }],
+              exchange_sources: { SHFE: { source: 'SHFE' } },
+              products: [{ code: 'RB', product: 'RB', name: '螺纹钢', category: 'commodity', exchange: 'SHFE', change_pct: 0.8 }],
+              contracts: [
+                { code: 'RB2701', product: 'RB', name: '螺纹钢', exchange: 'SHFE', category: 'commodity', price: 3411, is_main: true },
+                { code: 'IF2701', product: 'IF', name: '沪深300股指期货', exchange: 'CFFEX', category: 'financial' },
+              ],
+            },
+            sections: [
+              { key: 'overview', title: '行情概览', markdown: '覆盖部分交易所。' },
+              { key: 'futures_products', title: '导出的品种表', markdown: '| RB | 螺纹钢 |' },
+            ],
+          },
+        },
+      },
+    });
+
+    render(<MarketReviewReportView report={report} recordId={12} />);
+
+    expect(screen.getByText('部分行情可用')).toBeInTheDocument();
+    expect(screen.getByText('缺失交易所 GFEX')).toBeInTheDocument();
+    expect(screen.getByRole('table', { name: '期货类别' })).toBeInTheDocument();
+    expect(screen.getByRole('table', { name: '交易所' })).toBeInTheDocument();
+    expect(within(screen.getByRole('table', { name: '交易所' })).getByText('SHFE')).toBeInTheDocument();
+    expect(within(screen.getByRole('region', { name: '品种' })).getByText('+0.80%')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '行情概览' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: '导出的品种表' })).not.toBeInTheDocument();
+    expect(screen.queryByText('MARKET')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /合约/ }));
+    expect(screen.getByRole('rowheader', { name: 'IF2701' })).toBeInTheDocument();
+    const search = screen.getByRole('searchbox', { name: '搜索代码或名称' });
+    fireEvent.change(search, { target: { value: 'rb' } });
+    expect(screen.getByRole('rowheader', { name: 'RB2701' })).toBeInTheDocument();
+    expect(screen.getByText('主力')).toBeInTheDocument();
+    expect(screen.queryByRole('rowheader', { name: 'IF2701' })).not.toBeInTheDocument();
+
+    fireEvent.change(search, { target: { value: '' } });
+    fireEvent.change(screen.getByRole('combobox', { name: '交易所' }), { target: { value: 'SHFE' } });
+    expect(screen.getByRole('rowheader', { name: 'RB2701' })).toBeInTheDocument();
+    expect(screen.queryByRole('rowheader', { name: 'IF2701' })).not.toBeInTheDocument();
+  });
+
   it('uses localized summary card labels and fallbacks for English reports', () => {
     render(
       <MarketReviewReportView

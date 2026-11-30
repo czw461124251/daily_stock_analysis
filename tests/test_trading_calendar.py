@@ -930,8 +930,15 @@ class ComputeEffectiveRegionTestCase(unittest.TestCase):
         with patch.object(trading_calendar, "_XCALS_AVAILABLE", False):
             self.assertEqual(
                 trading_calendar.get_open_markets_today(),
-                {"cn", "hk", "us", "jp", "kr", "tw", "au"},
+                {"cn", "hk", "us", "jp", "kr", "tw", "au", "cn_futures"},
             )
+
+    def test_cn_futures_scheduling_respects_the_effective_open_markets(self):
+        self.assertEqual(
+            trading_calendar.compute_effective_region("both", {"cn", "cn_futures"}),
+            "cn,cn_futures",
+        )
+        self.assertEqual(trading_calendar.compute_effective_region("cn_futures", {"us"}), "")
 
     def test_both_all_open_returns_comma_joined_supported_markets(self):
         result = trading_calendar.compute_effective_region("both", {"cn", "hk", "us", "jp", "kr"})

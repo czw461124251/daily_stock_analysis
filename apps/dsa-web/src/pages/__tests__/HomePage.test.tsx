@@ -3504,6 +3504,42 @@ describe('HomePage', () => {
     expect(navigateMock).not.toHaveBeenCalled();
   });
 
+  it('reruns a historical futures review with its recorded region when the toolbar uses the server default', async () => {
+    vi.mocked(historyApi.getList).mockResolvedValue({
+      total: 1,
+      page: 1,
+      limit: 20,
+      items: [marketReviewHistoryItem],
+    });
+    vi.mocked(historyApi.getDetail).mockResolvedValue({
+      ...marketReviewHistoryReport,
+      details: { contextSnapshot: { marketReviewPayload: {
+        region: 'cn_futures',
+        title: '国内期货复盘',
+        sections: [{ title: '行情概览', markdown: '国内期货行情。' }],
+        futures: { status: 'available' },
+      } } },
+    });
+    vi.mocked(analysisApi.triggerMarketReview).mockResolvedValue({
+      status: 'accepted',
+      sendNotification: true,
+      message: '大盘复盘任务已提交',
+      region: 'cn_futures',
+    });
+
+    render(<MemoryRouter><HomePage /></MemoryRouter>);
+
+    const rerun = await screen.findByRole('button', { name: '重新复盘' });
+    expect(screen.queryByRole('button', { name: '历史趋势' })).not.toBeInTheDocument();
+    fireEvent.click(rerun);
+    await waitFor(() => {
+      expect(analysisApi.triggerMarketReview).toHaveBeenCalledWith({
+        sendNotification: true,
+        regions: ['cn_futures'],
+      });
+    });
+  });
+
   it('clears live market review output when switching to a history report', async () => {
     vi.mocked(historyApi.getList).mockImplementation((params: { reportType?: string } = {}) => {
       if (params.reportType === 'market_review') {

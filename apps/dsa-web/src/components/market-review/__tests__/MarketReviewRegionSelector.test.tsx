@@ -16,6 +16,7 @@ describe('MarketReviewRegionSelector', () => {
     expect(serializeMarketReviewRegions(['cn', 'hk', 'us', 'jp', 'kr'])).toBe('cn,hk,us,jp,kr');
     expect(serializeMarketReviewRegions(['cn', 'hk', 'us', 'jp', 'kr', 'tw'])).toBe('cn,hk,us,jp,kr,tw');
     expect(serializeMarketReviewRegions(['au', 'cn'])).toBe('cn,au');
+    expect(serializeMarketReviewRegions(['cn_futures', 'cn'])).toBe('cn,cn_futures');
   });
 
   it('keeps the runtime-resolved server default opaque and emits a canonical override', () => {
@@ -37,6 +38,10 @@ describe('MarketReviewRegionSelector', () => {
 
     fireEvent.click(screen.getByRole('checkbox', { name: /台股/ }));
     expect(onChange).toHaveBeenLastCalledWith(['tw']);
+
+    expect(screen.getByText('CN FUT')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('checkbox', { name: '国内期货' }));
+    expect(onChange).toHaveBeenLastCalledWith(['cn_futures']);
   });
 
   it('supports all markets and restoring the server default', () => {
@@ -52,7 +57,7 @@ describe('MarketReviewRegionSelector', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '选择大盘复盘市场' }));
     fireEvent.click(screen.getByRole('button', { name: '全部市场' }));
-    expect(onChange).toHaveBeenLastCalledWith(['cn', 'hk', 'us', 'jp', 'kr', 'tw', 'au']);
+    expect(onChange).toHaveBeenLastCalledWith(['cn', 'hk', 'us', 'jp', 'kr', 'tw', 'au', 'cn_futures']);
 
     fireEvent.click(screen.getByRole('button', { name: /服务器默认/ }));
     expect(onChange).toHaveBeenLastCalledWith(undefined);

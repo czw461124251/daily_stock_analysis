@@ -177,7 +177,9 @@ def test_request_models_accept_korean_report_language() -> None:
         (" jp , kr ", "jp,kr"),
         ("kr,jp", "jp,kr"),
         ("cn,cn,us", "cn,us"),
-        ("both", "cn,hk,us,jp,kr,tw,au"),
+        ("CN_FUTURES", "cn_futures"),
+        ("cn_futures, HK, cn_futures", "hk,cn_futures"),
+        ("both", "cn,hk,us,jp,kr,tw,au,cn_futures"),
     ],
 )
 def test_market_review_request_normalizes_strict_region_input(
@@ -213,7 +215,7 @@ def test_market_review_request_openapi_exposes_only_region_override_name() -> No
     )
     assert string_schema["maxLength"] == 64
     assert string_schema["minLength"] == 1
-    assert region_schema["examples"] == ["cn", "tw", "cn,tw", "both"]
+    assert region_schema["examples"] == ["cn", "tw", "cn,tw", "cn_futures", "cn,cn_futures", "both"]
     description = region_schema["description"]
     for contract_text in ("cn", "both 只能单独使用", "空 token", "整体返回 4xx", "64"):
         assert contract_text in description

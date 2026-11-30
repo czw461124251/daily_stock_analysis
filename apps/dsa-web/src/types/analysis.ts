@@ -10,7 +10,7 @@ import type { ResearchArtifact } from './researchArtifact';
 export type StockReportType = 'simple' | 'detailed' | 'full' | 'brief';
 export type ReportType = StockReportType | 'market_review';
 export type AnalysisPhase = 'auto' | 'premarket' | 'intraday' | 'postmarket';
-export type MarketReviewRegion = 'cn' | 'hk' | 'us' | 'jp' | 'kr' | 'tw' | 'au';
+export type MarketReviewRegion = 'cn' | 'hk' | 'us' | 'jp' | 'kr' | 'tw' | 'au' | 'cn_futures';
 
 export interface AnalysisRequest {
   stockCode?: string;
@@ -311,6 +311,53 @@ export interface MarketReviewNextDayPlan {
   notes?: string | null;
 }
 
+export interface MarketReviewFuturesRow {
+  code: string;
+  name: string;
+  exchange: string;
+  category: string;
+  product: string;
+  price?: number | null;
+  changePct?: number | null;
+  volume?: number | null;
+  openInterest?: number | null;
+  openInterestChange?: number | null;
+  tradingDate?: string | null;
+  quoteTime?: string | null;
+  source?: string | null;
+  isMain?: boolean;
+}
+
+export interface MarketReviewFuturesGroup {
+  key: string;
+  label: string;
+  productCount: number;
+  contractCount?: number;
+  upCount: number;
+  downCount: number;
+  flatCount: number;
+  missingCount: number;
+  averageChangePct?: number | null;
+}
+
+export interface MarketReviewFutures {
+  status: 'available' | 'partial' | 'unavailable';
+  source?: string | null;
+  fetchedAt?: string | null;
+  tradingDate?: string | null;
+  exchangeSources?: Record<string, { source?: string | null }>;
+  coverage?: {
+    missingExchanges?: string[];
+    missingProducts?: string[];
+    productCount?: number;
+    comparableProductCount?: number;
+  };
+  categories?: MarketReviewFuturesGroup[];
+  exchanges?: MarketReviewFuturesGroup[];
+  products?: MarketReviewFuturesRow[];
+  contracts?: MarketReviewFuturesRow[];
+}
+
 export interface MarketReviewPayload {
   version?: number;
   kind?: 'market_review' | string;
@@ -326,6 +373,7 @@ export interface MarketReviewPayload {
   indices?: MarketReviewIndex[];
   sectors?: SectorRankings;
   concepts?: SectorRankings;
+  futures?: MarketReviewFutures;
   news?: Array<Record<string, unknown>>;
   sections?: MarketReviewPayloadSection[];
   markets?: Record<string, MarketReviewPayload>;

@@ -40,6 +40,7 @@ import type { SetupStatusResponse } from '../types/systemConfig';
 import { localizeSetupStatus } from '../utils/systemConfigI18n';
 import { getSampleAnalysisReport } from '../data/sampleReport';
 import { normalizeReportLanguage } from '../utils/reportLanguage';
+import { parseMarketReviewRegions } from '../utils/marketReviewRegion';
 import type {
   AnalyzeAsyncResponse,
   HistoryItem,
@@ -537,7 +538,9 @@ const HomePage: React.FC = () => {
   const reportLanguage = normalizeReportLanguage(selectedReport?.meta.reportLanguage);
   const liveMarketReviewLanguage = normalizeReportLanguage(marketReviewPayload?.language);
   const isMarketReviewHistoryReport = selectedReport?.meta.reportType === 'market_review';
-  const isHistoryTrendUnavailable = !selectedReport || !selectedReport.meta.stockCode;
+  const historicalReviewPayload = selectedReport?.details?.contextSnapshot?.marketReviewPayload;
+  const isFuturesOnlyHistory = isMarketReviewHistoryReport && historicalReviewPayload?.region === 'cn_futures';
+  const isHistoryTrendUnavailable = !selectedReport || !selectedReport.meta.stockCode || isFuturesOnlyHistory;
 
   useEffect(() => {
     if (!isHistoryTrendUnavailable || !isHistoryTrendOpen) {
@@ -1055,7 +1058,7 @@ const HomePage: React.FC = () => {
     [refreshMarketReviewHistory, scrollMarketReviewFeedbackIntoView, stopMarketReviewPolling, t],
   );
 
-  const handleTriggerMarketReview = useCallback(async () => {
+  const handleTriggerMarketReview = useCallback(async (recordedRegions?: MarketReviewRegion[]) => {
     setSamplePreviewOpen(false);
     setIsSubmittingMarketReview(true);
     setMarketReviewNotice(null);
@@ -1066,14 +1069,16 @@ const HomePage: React.FC = () => {
     try {
       const result = await analysisApi.triggerMarketReview({
         sendNotification: notify,
-        regions: marketReviewRegionOverride,
+        regions: marketReviewRegionOverride ?? recordedRegions,
       });
       setMarketReviewNotice({
         variant: 'success',
         title: t('home.marketReviewSubmitted'),
         message: t('home.marketReviewSubmittedWithRegion', {
           message: result.message,
-          region: result.region,
+          region: result.region.split(',').map((region) => (
+            region === 'cn_futures' ? t('home.marketRegionCnFutures') : region
+          )).join(','),
         }),
       });
       scrollMarketReviewFeedbackIntoView();
@@ -1772,28 +1777,33 @@ const HomePage: React.FC = () => {
                       disabled={isSubmittingMarketReview}
                       isLoading={isSubmittingMarketReview}
                       loadingText={t('home.submitMarketReview')}
-                      onClick={() => void handleTriggerMarketReview()}
+                      onClick={() => {
+                        const regions = parseMarketReviewRegions(historicalReviewPayload?.region);
+                        void handleTriggerMarketReview(regions.includes('cn_futures') ? regions : undefined);
+                      }}
                     >
                       <BarChart3 className="h-4 w-4" />
                       {t('home.rerunMarketReview')}
                     </Button>
                   )}
-                  <Button
-                    variant="home-action-ai"
-                    size="sm"
-                    disabled={selectedReport.meta.id === undefined || isHistoryTrendUnavailable}
-                    className={isHistoryTrendOpen ? 'border-primary/70 bg-primary/15 text-primary shadow-glow-cyan' : undefined}
-                    onClick={() => {
-                      if (isHistoryTrendOpen) {
-                        closeHistoryTrend();
-                        return;
-                      }
-                      void openHistoryTrend();
-                    }}
-                  >
-                    <BarChart3 className="h-4 w-4" />
-                    {t('home.historyTrend')}
-                  </Button>
+                  {!isFuturesOnlyHistory ? (
+                    <Button
+                      variant="home-action-ai"
+                      size="sm"
+                      disabled={selectedReport.meta.id === undefined || isHistoryTrendUnavailable}
+                      className={isHistoryTrendOpen ? 'border-primary/70 bg-primary/15 text-primary shadow-glow-cyan' : undefined}
+                      onClick={() => {
+                        if (isHistoryTrendOpen) {
+                          closeHistoryTrend();
+                          return;
+                        }
+                        void openHistoryTrend();
+                      }}
+                    >
+                      <BarChart3 className="h-4 w-4" />
+                      {t('home.historyTrend')}
+                    </Button>
+                  ) : null}
                   <Button
                     variant="home-action-ai"
                     size="sm"

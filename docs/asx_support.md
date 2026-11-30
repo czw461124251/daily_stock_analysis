@@ -38,7 +38,7 @@ MARKET_REVIEW_REGION=au python main.py --stocks A2M.AX,NXT.AX,GAME.AX,XMET.AX --
 python main.py --stocks BHP.AX,A200.AX --dry-run --workers 1 --no-market-review --no-notify
 ```
 
-`MARKET_REVIEW_REGION=au` and comma-separated market subsets are supported. `both` now expands to AU plus the existing six markets. The default region remains `cn`; an explicit Australian stock list does not silently rewrite a user's configured market-review region. Configure the recap region explicitly when running ASX analysis.
+`MARKET_REVIEW_REGION=au` and comma-separated market subsets are supported. `both` expands to AU, the other six equity markets, and mainland China futures. The default region remains `cn`; an explicit Australian stock list does not silently rewrite a user's configured market-review region. Configure the recap region explicitly when running ASX analysis.
 
 ## Compatibility and limits / 兼容性与限制
 

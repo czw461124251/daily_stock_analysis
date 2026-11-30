@@ -16,6 +16,7 @@ from src.config import (
 )
 from src.notification_noise import NOTIFICATION_SEVERITIES
 from src.notification_routing import ROUTABLE_NOTIFICATION_CHANNELS
+from src.utils.market_review_region import MARKET_REVIEW_REGION_VALID_INPUTS
 
 SCHEMA_VERSION = "2026-06-29-claude-code-cli-backend"
 
@@ -3759,7 +3760,7 @@ _FIELD_DEFINITIONS: Dict[str, Dict[str, Any]] = {
     },
     "MARKET_REVIEW_REGION": {
         "title": "Market Review Region",
-        "description": "Market region for review: cn (A-shares), hk (Hong Kong), us (US stocks), jp (Japan), kr (Korea), tw (Taiwan), au (Australia), or both (all seven markets).",
+        "description": "Market review scope: cn (A-shares), hk, us, jp, kr, tw, au, cn_futures (mainland China futures), or both (all eight markets).",
         "category": "system",
         "data_type": "string",
         "ui_control": "text",
@@ -3767,13 +3768,14 @@ _FIELD_DEFINITIONS: Dict[str, Dict[str, Any]] = {
         "is_required": False,
         "is_editable": True,
         "default_value": "cn",
-        "options": ["cn", "hk", "us", "jp", "kr", "tw", "au", "both"],
-        "validation": {"allowed_values": ["cn", "hk", "us", "jp", "kr", "tw", "au", "both"], "delimiter": ","},
+        "options": list(MARKET_REVIEW_REGION_VALID_INPUTS),
+        "validation": {"allowed_values": list(MARKET_REVIEW_REGION_VALID_INPUTS), "delimiter": ","},
         "display_order": 48,
         "help_key": "settings.system.market_review",
         "examples": [
             "MARKET_REVIEW_REGION=cn",
             "MARKET_REVIEW_REGION=tw",
+            "MARKET_REVIEW_REGION=cn_futures",
             "MARKET_REVIEW_REGION=both",
         ],
         "docs": [
