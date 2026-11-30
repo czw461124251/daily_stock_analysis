@@ -106,6 +106,11 @@ describe('agentApi', () => {
     });
   });
 
+  it.each(['accepted', 'detail', 'response'] as const)('decodes a futures contract from %s', (source) => {
+    const futures = { stock_code: 'BR2701', stock_name: '合成橡胶', canonical_id: 'SHFE:BR2701', asset_type: 'futures' };
+    expect(decodeChatState({ ...state, active_stock_context: futures }, source).activeStockContext).toEqual(futures);
+  });
+
   it('separates invalidated null, version-zero recovery and old API field absence', () => {
     expect(decodeChatState({ ...state, active_stock_context: null }, 'detail').sessionStateVersion).toBe(5);
     expect(decodeChatState({ ...state, session_state_version: 0 }, 'detail').activeStockContext).toEqual(active);

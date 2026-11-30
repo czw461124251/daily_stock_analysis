@@ -1,8 +1,9 @@
-"""Latest published futures session across the six mainland exchanges."""
+"""Mainland futures market recaps and exact-contract quote and history data."""
 
 from __future__ import annotations
 
 import csv
+import json
 import logging
 import math
 import re
@@ -36,6 +37,18 @@ _REQUEST_TIMEOUT = (2.0, 3.0)
 _HEADERS = {"User-Agent": "Mozilla/5.0"}
 _CONTRACT = re.compile(r"([A-Z]{1,4})([0-9]{3,4})\Z")
 _INE_PRODUCTS = frozenset({"BC", "EC", "LU", "NR", "SC"})
+_EXCHANGE_PRODUCTS = {
+    "SHFE": "AD AG AL AO AU BR BU CU FU HC NI OP PB RB RU SN SP SS WR ZN".split(),
+    "INE": _INE_PRODUCTS,
+    "DCE": "A B BB BZ C CS EB EG FB I J JD JM L LG LH M P PG PP RR V Y".split(),
+    "CZCE": "AP CF CJ CY FG JR LR MA OI PF PK PL PM PR PX RI RM RS SA SF SH SM SO SR TA UR WH ZC".split(),
+    "CFFEX": "IC IF IH IM T TF TL TS".split(),
+    "GFEX": "LC LI PD PS PT SI".split(),
+}
+_EXCHANGE_BY_PRODUCT = {product: exchange for exchange, products in _EXCHANGE_PRODUCTS.items() for product in products}
+_EXCHANGE_ALIASES = {"CZC": "CZCE", "ZCE": "CZCE"}
+_EASTMONEY_CONTRACT_HEADERS = {**_HEADERS, "Referer": "https://qhweb.eastmoney.com/"}
+_SINA_HISTORY_SOURCE = "新浪财经期货日线"
 _CACHE_TTL = 300
 _cache: dict[tuple[date, bool], tuple[float, dict]] = {}
 _cache_lock = Lock()
@@ -43,6 +56,7 @@ _cache_lock = Lock()
 # These two exchanges' reports contain codes but no product names. Unknown symbols
 # stay visible by code so a new listing never depends on this display-name map.
 _PRODUCT_NAMES = {
+    "BR": "丁二烯橡胶",
     "AP": "苹果", "CF": "棉花", "CJ": "红枣", "CY": "棉纱", "FG": "玻璃",
     "JR": "粳稻", "LR": "晚籼稻", "MA": "甲醇", "OI": "菜籽油", "PF": "短纤",
     "PK": "花生", "PL": "丙烯", "PM": "普麦", "PR": "瓶片", "PX": "对二甲苯",
@@ -52,6 +66,52 @@ _PRODUCT_NAMES = {
     "IF": "沪深300股指", "IH": "上证50股指", "IC": "中证500股指", "IM": "中证1000股指",
     "TS": "2年期国债", "TF": "5年期国债", "T": "10年期国债", "TL": "30年期国债",
 }
+
+
+def _czce_delivery_year(code: str) -> int:
+    """Choose the closest delivery year for a native Zhengzhou YMM symbol."""
+    year = datetime.now(_SHANGHAI).year
+    same_decade = year // 10 * 10 + int(code[-3])
+    return min((same_decade - 10, same_decade, same_decade + 10), key=lambda candidate: abs(candidate - year))
+
+
+def parse_cn_futures_contract(code: str) -> tuple[str, str] | None:
+    """Resolve a dated futures contract with optional exchange prefix or suffix."""
+    text = (code or "").strip().upper()
+    parts = re.split(r"[.:]", text)
+    if len(parts) == 1:
+        contract, exchange = text, None
+    elif len(parts) == 2:
+        left, right = parts
+        left_exchange = _EXCHANGE_ALIASES.get(left, left)
+        right_exchange = _EXCHANGE_ALIASES.get(right, right)
+        if left_exchange in EXCHANGES:
+            contract, exchange = right, left_exchange
+        elif right_exchange in EXCHANGES:
+            contract, exchange = left, right_exchange
+        else:
+            return None
+    else:
+        return None
+
+    match = _CONTRACT.fullmatch(contract)
+    if not match or not 1 <= int(match[2][-2:]) <= 12:
+        return None
+    product, delivery = match.groups()
+    known_exchange = _EXCHANGE_BY_PRODUCT.get(product)
+    if exchange is not None and known_exchange is not None and exchange != known_exchange:
+        return None
+    exchange = exchange or known_exchange
+    if exchange is None:
+        return None
+    if exchange == "CZCE":
+        if len(delivery) == 4:
+            contract = product + delivery[1:]
+            if _czce_delivery_year(contract) % 100 != int(delivery[:2]):
+                return None
+    elif len(delivery) != 4:
+        return None
+    return contract, exchange
 
 
 def _number(value, *, positive: bool = False, signed: bool = False):
@@ -83,7 +143,7 @@ def _row(
         "exchange": exchange,
         "category": "financial" if exchange == "CFFEX" else "commodity",
         "product": product,
-        "trading_date": day.isoformat(),
+        "trading_date": day.isoformat() if day is not None else None,
         "price": price,
         "prev_settlement": pre_settlement,
         "settlement": _number(settlement, positive=True),
@@ -373,3 +433,168 @@ def get_cn_futures_snapshot(trading_date: str | None = None, *, refresh: bool = 
             _cache.pop(next(iter(_cache)))
         _cache[cache_key] = time.monotonic(), snapshot
     return deepcopy(snapshot)
+
+
+def _contract_quote(code: str, exchange: str) -> dict | None:
+    market = _EASTMONEY_MARKETS[exchange]
+    response = requests.get(
+        f"https://futsseapi.eastmoney.com/static/{market}_{code}",
+        headers=_EASTMONEY_CONTRACT_HEADERS, timeout=_REQUEST_TIMEOUT,
+    )
+    response.raise_for_status()
+    payload = response.json().get("qt")
+    if not payload or str(payload.get("dm") or "").upper() != code:
+        return None
+    if str(payload.get("sc")) != str(market):
+        return None
+    price = _number(payload.get("p"), positive=True)
+    if price is None:
+        return None
+    published_at = _number(payload.get("utime"), positive=True)
+    quote_time = datetime.fromtimestamp(published_at, tz=_SHANGHAI) if published_at else None
+    day = None
+    is_post_close = False
+    if quote_time and clock_time(9) <= quote_time.time() < clock_time(20):
+        day = quote_time.date()
+        is_post_close = quote_time.time() >= _contract_close_time(code, exchange)
+    row = _row(
+        exchange, day, code,
+        name=_contract_name(code, payload.get("name")), price=price,
+        pre_settlement=payload.get("zjsj"), settlement=payload.get("jjsj") if is_post_close else None,
+        volume=payload.get("vol"), open_interest=payload.get("ccl"), open_interest_change=payload.get("rz"),
+        turnover=payload.get("cje"), turnover_scale=1,
+        source=_EASTMONEY_SOURCE if is_post_close else "东方财富期货行情",
+        as_of=quote_time.isoformat() if quote_time else None,
+    )
+    row.update(
+        quote_time=row["as_of"],
+        price_basis="post_close_snapshot" if is_post_close else "latest_available",
+        open=_number(payload.get("o"), positive=True),
+        high=_number(payload.get("h"), positive=True),
+        low=_number(payload.get("l"), positive=True),
+        prev_close=_number(payload.get("qrspj"), positive=True),
+    )
+    return row
+
+
+def _contract_name(code: str, provider_name=None) -> str:
+    product, delivery = _CONTRACT.fullmatch(code).groups()
+    return _PRODUCT_NAMES[product] + delivery if product in _PRODUCT_NAMES else str(provider_name or code).strip()
+
+
+def _contract_close_time(code: str, exchange: str) -> clock_time:
+    # In the financial futures venue, government bond futures trade longer than stock index futures.
+    return _CFFEX_CLOSE if exchange == "CFFEX" and code.startswith("T") else clock_time(15)
+
+
+def get_cn_futures_contract_quote(code: str) -> dict | None:
+    """Fetch the latest provider quote for this exact delivery month."""
+    identity = parse_cn_futures_contract(code)
+    if identity is None:
+        return None
+    contract, exchange = identity
+    try:
+        quote = _contract_quote(contract, exchange)
+        if quote is not None:
+            return quote
+    except (requests.RequestException, TypeError, ValueError, OSError, OverflowError, AttributeError) as exc:
+        logger.info("Futures contract %s quote unavailable (%s)", contract, type(exc).__name__)
+
+    # Fallback remains an exact-contract closing price, never an adjacent month.
+    now = datetime.now(_SHANGHAI)
+    latest_day = now.date() - timedelta(days=now.time() < _CFFEX_CLOSE)
+    candidates = _working_days(latest_day)
+    if candidates:
+        try:
+            for row in _exchange_report(exchange, candidates[0]):
+                if row and row["code"] == contract and row["price"] is not None:
+                    return {**row, "quote_time": None, "open": None, "high": None, "low": None}
+        except (requests.RequestException, TypeError, ValueError, KeyError, AttributeError) as exc:
+            logger.info("Futures contract %s closing price unavailable (%s)", contract, type(exc).__name__)
+    return None
+
+
+def _history_bar(day, opening, high, low, close, volume, open_interest, *, turnover=None, settlement=None):
+    opening, high, low, close = (_number(value, positive=True) for value in (opening, high, low, close))
+    if None in (opening, high, low, close) or not low <= min(opening, close) <= max(opening, close) <= high:
+        return None
+    try:
+        bar_date = date.fromisoformat(day).isoformat()
+    except (TypeError, ValueError):
+        return None
+    return {
+        "date": bar_date, "open": opening, "high": high, "low": low, "close": close,
+        "volume": _number(volume), "open_interest": _number(open_interest),
+        "turnover": _number(turnover), "settlement": _number(settlement, positive=True),
+    }
+
+
+def _eastmoney_contract_history(code: str, exchange: str, days: int, completed_day: date) -> tuple[list, str]:
+    market = _EASTMONEY_MARKETS[exchange]
+    symbol = code if exchange in {"CFFEX", "CZCE"} else code.lower()
+    response = requests.get(
+        "https://push2his.eastmoney.com/api/qt/stock/kline/get",
+        params={"secid": f"{market}.{symbol}", "klt": "101", "fqt": "0", "lmt": days + 1,
+                "end": completed_day.strftime("%Y%m%d"), "iscca": "1", "fields1": "f1,f2,f3,f4,f5,f6,f7,f8",
+                "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61,f62,f63,f64",
+                "ut": "7eea3edcaed734bea9cbfc24409ed989", "forcect": "1"},
+        headers=_EASTMONEY_CONTRACT_HEADERS, timeout=_REQUEST_TIMEOUT,
+    )
+    response.raise_for_status()
+    data = response.json().get("data") or {}
+    if str(data.get("code") or "").upper() != code or str(data.get("market")) != str(market):
+        return [], ""
+    rows = []
+    for raw in data.get("klines") or []:
+        fields = raw.split(",")
+        if len(fields) >= 13:
+            rows.append(_history_bar(fields[0], fields[1], fields[3], fields[4], fields[2], fields[5], fields[12],
+                                     turnover=fields[6]))
+    return rows, _contract_name(code, data.get("name"))
+
+
+def _sina_contract_history(code: str, exchange: str, completed_day: date) -> list:
+    symbol = code
+    if exchange == "CZCE":
+        symbol = code[:-3] + f"{_czce_delivery_year(code) % 100:02d}" + code[-2:]
+    response = requests.get(
+        "https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%20futures_history=/InnerFuturesNewService.getDailyKLine",
+        params={"symbol": symbol, "type": completed_day.strftime("%Y_%m_%d")},
+        headers={**_HEADERS, "Referer": "https://finance.sina.com.cn/"}, timeout=_REQUEST_TIMEOUT,
+    )
+    response.raise_for_status()
+    match = re.search(r"\bvar\s+futures_history\s*=\((.*)\);", response.text, re.DOTALL)
+    if match is None:
+        return []
+    return [
+        _history_bar(raw.get("d"), raw.get("o"), raw.get("h"), raw.get("l"), raw.get("c"), raw.get("v"), raw.get("p"),
+                     settlement=raw.get("s"))
+        for raw in json.loads(match[1]) or []
+    ]
+
+
+def get_cn_futures_contract_history(code: str, days: int = 60) -> dict | None:
+    """Fetch completed daily bars for one delivery month, without continuous roll adjustment."""
+    identity = parse_cn_futures_contract(code)
+    if identity is None:
+        return None
+    contract, exchange = identity
+    days = max(1, min(days, 260))
+    now = datetime.now(_SHANGHAI)
+    close_time = _contract_close_time(contract, exchange)
+    completed_day = now.date() - timedelta(days=now.time() < close_time)
+    last_day = completed_day.isoformat()
+    providers = (
+        ("东方财富期货日线", lambda: _eastmoney_contract_history(contract, exchange, days, completed_day)),
+        (_SINA_HISTORY_SOURCE, lambda: (_sina_contract_history(contract, exchange, completed_day), _contract_name(contract))),
+    )
+    for source, get_history in providers:
+        try:
+            rows, name = get_history()
+            bars = {bar["date"]: bar for bar in rows if bar and bar["date"] <= last_day}
+            if bars:
+                return {"code": contract, "name": name, "exchange": exchange, "source": source,
+                        "rows": [bars[day] for day in sorted(bars)[-days:]]}
+        except (requests.RequestException, TypeError, ValueError, KeyError, AttributeError) as exc:
+            logger.info("Futures contract %s daily history unavailable (%s)", contract, type(exc).__name__)
+    return None

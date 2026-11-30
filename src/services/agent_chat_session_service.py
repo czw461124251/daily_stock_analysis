@@ -205,7 +205,10 @@ class AgentChatSessionService:
         compare = decision.kind == "compare"
         confirm = False
         clarification = None
-        if decision.kind == "clarify":
+        if compare and (any(item.asset_type == "futures" for item in decision.participants)
+                        or (active is not None and active["asset_type"] == "futures")):
+            clarification = "期货问答请先明确一个完整合约代码，例如 BR2701。"
+        elif decision.kind == "clarify":
             clarification = "请明确提供本次讨论的股票或指数代码，或确认是否切换。"
         elif decision.kind == "confirm":
             selected = decision.target.identity
@@ -223,7 +226,7 @@ class AgentChatSessionService:
             from src.report_language import normalize_report_language
 
             if normalize_report_language((context or {}).get("report_language") or getattr(config, "report_language", "zh")) == "en":
-                clarification = "The discussion target is not confirmed. Please provide the complete stock or index code."
+                clarification = "Please confirm one complete stock, index or futures contract code."
         allowed = []
         if active is not None:
             allowed.append(_identity(active))

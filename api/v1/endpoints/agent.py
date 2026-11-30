@@ -7,6 +7,8 @@ import asyncio
 import json
 import logging
 import uuid
+from dataclasses import replace
+from functools import partial
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -24,6 +26,8 @@ from src.storage import ChatSessionStateConflict
 TOOL_DISPLAY_NAMES: Dict[str, str] = {
     "get_realtime_quote":         "获取实时行情",
     "get_daily_history":          "获取历史K线",
+    "get_cn_futures_contract_quote": "获取期货合约行情",
+    "get_cn_futures_contract_history": "获取期货合约日线",
     "get_chip_distribution":      "分析筹码分布",
     "get_analysis_context":       "获取分析上下文",
     "get_stock_info":             "获取股票基本面",
@@ -123,14 +127,45 @@ def _prepare_chat_request(request, config, session_id, session_service):
     )
     if resolved.clarification is not None:
         accepted = session_service.commit_user_turn(resolved)
-        return None, None, accepted, resolved.clarification
+        return None, accepted, resolved.clarification
+    active = resolved.active_stock_context
+    if active is not None and active["asset_type"] == "futures":
+        from src.agent.cn_futures_chat import is_futures_market_follow_up
+        from src.agent.stock_scope import SWITCH_CLEANUP_KEYS, StockScope
+
+        if resolved.confirm_stock or is_futures_market_follow_up(request.message):
+            accepted = session_service.commit_user_turn(resolved)
+            return partial(_run_futures_chat_turn, resolved, accepted, session_service), accepted, None
+        # Keep the confirmed contract in the session while a general turn
+        # runs without an equity tool target or attached market facts.
+        market_keys = SWITCH_CLEANUP_KEYS | {"stock_code", "canonical_id", "asset_type"}
+        resolved = replace(
+            resolved,
+            stock_scope=StockScope(strict=True),
+            effective_context={key: value for key, value in resolved.effective_context.items() if key not in market_keys},
+        )
     executor = _build_executor(config, resolved.skill_selection.effective_skill_ids)
     turn = executor.prepare_turn(
         message=request.message, session_id=session_id, context=resolved.effective_context,
         selected_skill_ids=resolved.skill_selection.selected_skill_ids_update,
         resolved_turn=resolved, session_service=session_service,
     )
-    return executor, turn, turn.accepted_snapshot, None
+    return partial(executor.execute_turn, turn), turn.accepted_snapshot, None
+
+
+def _run_futures_chat_turn(resolved, accepted, session_service, *, progress_callback=None):
+    from src.agent.cn_futures_chat import run_cn_futures_chat
+
+    result = run_cn_futures_chat(
+        resolved.active_stock_context["canonical_id"],
+        message=resolved.message,
+        language=resolved.effective_context.get("report_language", "zh"),
+        progress_callback=progress_callback,
+    )
+    session_service.db.save_conversation_message(
+        accepted["session_id"], "assistant", result.content, accepted_turn=accepted,
+    )
+    return result
 
 
 def _clarification_result(session_service, accepted, content, backend_id):
@@ -286,13 +321,13 @@ async def agent_chat(
     session_id = request.session_id or str(uuid.uuid4())
     
     try:
-        executor, turn, accepted, clarification = await asyncio.to_thread(
+        execute_turn, accepted, clarification = await asyncio.to_thread(
             _prepare_chat_request, request, config, session_id, session_service,
         )
         if clarification is not None:
             result = await asyncio.to_thread(_clarification_result, session_service, accepted, clarification, backend_id)
         else:
-            result = await asyncio.to_thread(executor.execute_turn, turn)
+            result = await asyncio.to_thread(execute_turn)
 
         return ChatResponse(
             success=result.success,
@@ -582,9 +617,9 @@ async def agent_chat_stream(
             event["display_name"] = TOOL_DISPLAY_NAMES.get(tool, tool)
         asyncio.run_coroutine_threadsafe(queue.put(event), loop)
 
-    def run_sync(executor, turn):
+    def run_sync(execute_turn):
         try:
-            result = executor.execute_turn(turn, progress_callback=progress_callback)
+            result = execute_turn(progress_callback=progress_callback)
             event = {
                 "type": "done",
                 "success": result.success,
@@ -615,7 +650,7 @@ async def agent_chat_stream(
         fut = None
         try:
             try:
-                executor, turn, accepted, clarification = await asyncio.to_thread(
+                execute_turn, accepted, clarification = await asyncio.to_thread(
                     _prepare_chat_request, request, config, session_id, session_service,
                 )
             except asyncio.CancelledError:
@@ -651,7 +686,7 @@ async def agent_chat_stream(
                          "backend": backend_id, "request_id": request_id, "error_code": None}
                 yield "data: " + json.dumps(event, ensure_ascii=False) + "\n\n"
                 return
-            fut = loop.run_in_executor(None, run_sync, executor, turn)
+            fut = loop.run_in_executor(None, run_sync, execute_turn)
             while True:
                 try:
                     event = await asyncio.wait_for(queue.get(), timeout=300.0)

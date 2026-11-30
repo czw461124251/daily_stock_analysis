@@ -85,3 +85,62 @@ class ChinaFuturesFetcherTest(TestCase):
         self.assertEqual({row["trading_date"] for row in snapshot["rows"]}, {"2026-11-30"})
         self.assertEqual(snapshot["coverage"]["DCE"]["source"], futures._EASTMONEY_SOURCE)
         self.assertEqual(snapshot["coverage"]["GFEX"]["status"], "unavailable")
+
+    def test_exact_contract_parser(self):
+        self.assertEqual(futures.parse_cn_futures_contract("br2701"), ("BR2701", "SHFE"))
+        self.assertEqual(futures.parse_cn_futures_contract("SHFE.BR2701"), ("BR2701", "SHFE"))
+        self.assertEqual(futures.parse_cn_futures_contract("IF2612.CFFEX"), ("IF2612", "CFFEX"))
+        self.assertEqual(futures.parse_cn_futures_contract("SR701.ZCE"), ("SR701", "CZCE"))
+        with patch.object(futures, "_czce_delivery_year", return_value=2027):
+            self.assertEqual(futures.parse_cn_futures_contract("SR2701"), ("SR701", "CZCE"))
+            self.assertIsNone(futures.parse_cn_futures_contract("SR1701"))
+        for code in ("BR0", "BR2701.DCE", "BR2701-C-16000", "BR2713", "AAPL", "600519"):
+            self.assertIsNone(futures.parse_cn_futures_contract(code))
+
+    @patch.object(futures.requests, "get")
+    def test_quote_checks_exchange_and_exact_contract_identity(self, get):
+        timestamp = datetime(2026, 11, 30, 15, 19, 7, tzinfo=futures._SHANGHAI).timestamp()
+        payload = {"dm": "br2701", "sc": 113, "p": 15440, "zjsj": 15270,
+                   "jjsj": 15360, "utime": timestamp, "ccl": 49521, "rz": -7368}
+        get.return_value = Mock(json=lambda: {"qt": payload})
+
+        quote = futures._contract_quote("BR2701", "SHFE")
+        self.assertEqual(quote["code"], "BR2701")
+        self.assertEqual(quote["price"], 15440)
+        self.assertEqual(quote["price_basis"], "post_close_snapshot")
+        self.assertEqual(quote["quote_time"], "2026-11-30T15:19:07+08:00")
+        self.assertEqual(quote["settlement"], 15360)
+        payload["utime"] = datetime(2026, 11, 30, 21, 5, tzinfo=futures._SHANGHAI).timestamp()
+        overnight = futures._contract_quote("BR2701", "SHFE")
+        self.assertIsNone(overnight["trading_date"])
+        self.assertIsNone(overnight["settlement"])
+        self.assertEqual(overnight["price_basis"], "latest_available")
+        payload["dm"] = "br2702"
+        self.assertIsNone(futures._contract_quote("BR2701", "SHFE"))
+        payload.update(dm="br2701", sc=114)
+        self.assertIsNone(futures._contract_quote("BR2701", "SHFE"))
+
+    @patch.object(futures.requests, "get")
+    def test_eastmoney_daily_bars_reject_a_neighboring_month(self, get):
+        payload = {"code": "br2702", "market": 113, "klines": [
+            "2026-11-30,15370,15440,15580,15200,179025,13752282950,2.49,1.11,170,0.00,0,49521,0",
+        ]}
+        get.return_value = Mock(json=lambda: {"data": payload})
+        self.assertEqual(futures._eastmoney_contract_history("BR2701", "SHFE", 5, SESSION), ([], ""))
+        payload["code"] = "br2701"
+        rows, name = futures._eastmoney_contract_history("BR2701", "SHFE", 5, SESSION)
+        self.assertEqual(name, "丁二烯橡胶2701")
+        self.assertEqual(get.call_args.kwargs["params"]["secid"], "113.br2701")
+        self.assertEqual(rows[0]["close"], 15440)
+        self.assertEqual(rows[0]["open_interest"], 49521)
+
+    def test_contract_history_falls_back_to_sina_and_drops_future_rows(self):
+        today = datetime.now(futures._SHANGHAI).date()
+        mock_bar = {"date": "2000-01-01", "close": 15000.0}
+        future_bar = {"date": date(today.year + 1, 1, 1).isoformat(), "close": 123.0}
+        with patch.object(futures, "_eastmoney_contract_history", side_effect=requests.Timeout), \
+                patch.object(futures, "_sina_contract_history", return_value=[mock_bar, future_bar]) as sina:
+            result = futures.get_cn_futures_contract_history("BR2701", days=60)
+        self.assertEqual(result["source"], futures._SINA_HISTORY_SOURCE)
+        self.assertEqual(result["rows"], [mock_bar])
+        self.assertEqual(sina.call_args.args[:2], ("BR2701", "SHFE"))

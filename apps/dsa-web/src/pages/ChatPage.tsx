@@ -267,6 +267,11 @@ const ChatPage: React.FC = () => {
   const selectedSkillIds = sessionSelectedSkillIds ?? defaultSkillIds;
 
   const activeStockCode = activeStockContext?.stock_code ?? null;
+  const activeObjectLabel = activeStockContext ? [
+    activeStockContext.asset_type === 'futures' ? t('home.marketRegionCnFutures') : null,
+    activeStockContext.stock_name,
+    activeStockContext.stock_code,
+  ].filter(Boolean).join(' · ') : null;
 
   const syncScrollState = useCallback(() => {
     const viewport = messagesViewportRef.current;
@@ -1614,8 +1619,8 @@ const ChatPage: React.FC = () => {
               )}
 
             <div className="text-xs text-muted-text" aria-label={t('chat.currentObjectLabel')}>
-              {activeStockContext
-                ? t('chat.currentObject', { object: `${activeStockContext.stock_name ? `${activeStockContext.stock_name} · ` : ''}${activeStockContext.stock_code}` })
+              {activeObjectLabel
+                ? t('chat.currentObject', { object: activeObjectLabel })
                 : t(stateContract === 'legacy' ? 'chat.objectUnconfirmedLegacy' : 'chat.objectUnconfirmed')}
             </div>
             {activeStockCode && activeStockContext?.asset_type === 'stock' && (

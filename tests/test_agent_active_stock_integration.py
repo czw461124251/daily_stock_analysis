@@ -1058,6 +1058,73 @@ def test_actual_chat_api_explicit_empty_skills_uses_builtin_not_config_default(a
     assert len([row for row in db.get_conversation_messages("api-empty-skill") if row["role"] == "user"]) == 1
 
 
+def test_futures_chat_uses_exact_data_tools_and_persists_the_contract(actual_chat_api, monkeypatch):
+    from data_provider import cn_futures_fetcher
+
+    client, equity_requests, _config = actual_chat_api
+    calls = []
+
+    def quote(code):
+        calls.append(("quote", code))
+        return {"code": "BR2701", "exchange": "SHFE", "name": "丁二烯橡胶",
+                "source": "fixture", "price": 15440, "prev_settlement": 15270,
+                "volume": 179025, "open_interest": 49521, "price_basis": "post_close_snapshot",
+                "quote_time": "2026-11-30T15:19:07+08:00", "trading_date": "2026-11-30"}
+
+    def history(code, days):
+        calls.append(("history", code))
+        return {"code": "BR2701", "exchange": "SHFE", "source": "fixture",
+                "rows": [{"date": "2026-11-30", "open": 15260, "high": 15500,
+                          "low": 15240, "close": 15440, "volume": 179025}]}
+
+    monkeypatch.setattr(cn_futures_fetcher, "get_cn_futures_contract_quote", quote)
+    monkeypatch.setattr(cn_futures_fetcher, "get_cn_futures_contract_history", history)
+    request = {"session_id": "futures-chat", "message": "BR2701现在值不值得开多？", "skills": []}
+    response = client.post("/api/v1/agent/chat/stream", json=request)
+    assert response.status_code == 200
+    events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+    assert events[0]["active_stock_context"] == {
+        "stock_code": "BR2701", "canonical_id": "SHFE.BR2701", "asset_type": "futures", "stock_name": None,
+    }
+    assert {event["tool"] for event in events if event["type"] == "tool_done" and event["success"]} == {
+        "get_cn_futures_contract_quote", "get_cn_futures_contract_history",
+    }
+    assert events[-1]["type"] == "done" and "15,440" in events[-1]["content"]
+    detail = client.get("/api/v1/agent/chat/sessions/futures-chat").json()
+    assert detail["active_stock_context"] == events[0]["active_stock_context"]
+    assert detail["messages"][-1]["content"] == events[-1]["content"]
+    follow_up = client.post("/api/v1/agent/chat", json={
+        "session_id": "futures-chat", "message": "再看看日线", "session_generation": detail["session_generation"],
+    })
+    assert follow_up.status_code == 200
+    assert follow_up.json()["active_stock_context"] == detail["active_stock_context"]
+    assert not equity_requests and len(calls) == 4
+    assert all(cn_futures_fetcher.parse_cn_futures_contract(code) == ("BR2701", "SHFE") for _, code in calls)
+    general = client.post("/api/v1/agent/chat", json={"session_id": "futures-chat", "message": "谢谢"})
+    assert general.status_code == 200
+    assert general.json()["active_stock_context"] == detail["active_stock_context"]
+    assert not equity_requests[-1].stock_scope.identities and len(calls) == 4
+    switched = client.post("/api/v1/agent/chat", json={"session_id": "futures-chat", "message": "改看600519"})
+    assert switched.status_code == 200
+    assert switched.json()["active_stock_context"]["asset_type"] == "stock"
+    assert len(equity_requests) == 2
+
+
+def test_futures_scope_accepts_venue_code_without_granting_access_to_denied_or_ambiguous_codes(chat_stock_index):
+    from src.agent.chat_object_decision import decide_chat_object
+    from src.services.agent_chat_session_service import _stock_lookup
+
+    registry, lookup = _stock_lookup()
+    for message in ("分析 SHFE:br2701", "分析国内期货 BR2701", "Analyze China futures BR2701",
+                    "China futures BR2701", "BR2701的日线", "BR2701会不会涨"):
+        decision = decide_chat_object(message, None, registry, lookup)
+        assert decision.kind == "confirm" and decision.target.identity.canonical_id == "SHFE.BR2701"
+    assert decide_chat_object("不要分析BR2702", None, registry, lookup).kind == "maintain"
+    assert decide_chat_object("Do not analyze BR2702", None, registry, lookup).kind == "maintain"
+    assert decide_chat_object("如果改看BR2702会怎么样", None, registry, lookup).kind == "clarify"
+    assert decide_chat_object("BR2701 和 BR2702 有什么区别", None, registry, lookup).kind == "compare"
+
+
 @pytest.mark.parametrize("stream", [False, True])
 def test_actual_chat_api_state_payload_matches_detail_and_hides_private_sources(actual_chat_api, db, stream):
     client, requests, _config = actual_chat_api

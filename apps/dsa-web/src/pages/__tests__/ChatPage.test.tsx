@@ -448,7 +448,7 @@ describe('ChatPage', () => {
       mockStockIndexState.loading = true;
       render(<MemoryRouter initialEntries={['/chat']}><ChatPage /></MemoryRouter>);
       const input = await screen.findByPlaceholderText(/分析 600519/);
-      for (const message of ['分析上证指数', '分析 005930.KS', '换成 000001', '比较 sh000001 和 000001']) {
+      for (const message of ['分析上证指数', '分析 005930.KS', '分析国内期货 BR2701', '换成 000001', '比较 sh000001 和 000001']) {
         fireEvent.change(input, { target: { value: message } });
         fireEvent.click(screen.getByRole('button', { name: '发送' }));
         await waitFor(() => expect(mockStartStream).toHaveBeenLastCalledWith(
@@ -462,6 +462,7 @@ describe('ChatPage', () => {
     ['sh000001', 'index', '上证指数'],
     ['000001', 'stock', '平安银行'],
     ['005930.KS', 'stock', '三星电子'],
+    ['BR2701', 'futures', '合成橡胶'],
   ] as const)('shows the accepted server identity %s and uses its type for watchlist eligibility', async (code, type, name) => {
     mockStoreState.stateContract = 'authoritative';
     mockStoreState.activeStockContext = {
@@ -471,8 +472,9 @@ describe('ChatPage', () => {
     mockStockIndexState.loading = true;
     render(<MemoryRouter initialEntries={['/chat']}><ChatPage /></MemoryRouter>);
     expect(await screen.findByLabelText('当前讨论对象')).toHaveTextContent(name);
-    if (type === 'index') expect(screen.queryByText('加入自选')).not.toBeInTheDocument();
-    else expect(await screen.findByText('加入自选')).toBeInTheDocument();
+    if (type === 'stock') expect(await screen.findByText('加入自选')).toBeInTheDocument();
+    else expect(screen.queryByText('加入自选')).not.toBeInTheDocument();
+    if (type === 'futures') expect(screen.getByLabelText('当前讨论对象')).toHaveTextContent('国内期货 · 合成橡胶 · BR2701');
     fireEvent.change(screen.getByPlaceholderText(/分析 600519/), { target: { value: '风险呢' } });
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() => expect(mockStartStream).toHaveBeenLastCalledWith(
@@ -2517,7 +2519,7 @@ describe('ChatPage English UI localization', () => {
     expect(screen.getByText('2 messages')).toBeInTheDocument();
     expect(screen.getByText('Start asking')).toBeInTheDocument();
     expect(
-      screen.getByPlaceholderText('e.g. Analyze AAPL / Is Apple a buy now? (Enter to send, Shift+Enter for new line)'),
+      screen.getByPlaceholderText('e.g. Analyze AAPL or China futures BR2701 (Enter to send, Shift+Enter for new line)'),
     ).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Send' })).toBeInTheDocument();
     expect(screen.getByText('Context compression')).toBeInTheDocument();

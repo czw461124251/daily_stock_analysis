@@ -4032,7 +4032,7 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
                 for key in ("stock_code", "canonical_id", "asset_type"):
                     if not isinstance(active_stock_context.get(key), str) or not active_stock_context[key]:
                         raise ValueError(f"Chat stock identity is missing {key}")
-                if active_stock_context["asset_type"] not in ("stock", "index"):
+                if active_stock_context["asset_type"] not in ("stock", "index", "futures"):
                     raise ValueError("Unsupported Chat stock identity type")
                 if confirm_stock:
                     source_id, source_time = int(message.id), now

@@ -10,6 +10,8 @@ import re
 import unicodedata
 from typing import Optional
 
+from data_provider.cn_futures_fetcher import parse_cn_futures_contract
+from src.agent.cn_futures_chat import extract_cn_futures_contract_spans
 from src.agent.stock_scope import (
     StockIdentity, _has_ascii_token_boundaries, extract_stock_code_spans,
     _STRONG_COMPARE_PATTERN, _WEAK_COMPARE_HINT_PATTERN, _CHOICE_COMPARE_PATTERN,
@@ -40,6 +42,10 @@ class ObjectDecision:
 
 
 def validate_chat_identity(token: str, registry: IndexRegistry, lookup: dict) -> StockIdentity:
+    futures = parse_cn_futures_contract(token)
+    if futures is not None:
+        code, exchange = futures
+        return StockIdentity(code, f"{exchange}.{code}", "futures")
     identity = StockIdentity.from_code(token, registry)
     if not registry._entries and re.fullmatch(r"(?i)(?:(?:sh|sz|csi)\d{6}|\d{6}\.(?:sh|sz|csi))", token):
         rows = lookup["codes"].get(token.upper(), ())
@@ -53,7 +59,12 @@ def object_mentions(text: str, registry: IndexRegistry, lookup: dict) -> tuple[O
     """Retain failed/ambiguous evidence at its own location, not a global flag."""
     mentions = []
     full_name_spans = []
-    for start, end, raw in extract_stock_code_spans(text):
+    futures = [(start, end, text[start:end]) for start, end, _code in extract_cn_futures_contract_spans(text)]
+    spans = futures + [
+        (start, end, raw) for start, end, raw in extract_stock_code_spans(text)
+        if not any(left <= start and end <= right for left, right, _raw in futures)
+    ]
+    for start, end, raw in sorted(spans):
         try:
             identities = (validate_chat_identity(raw, registry, lookup),)
         except ValueError:
@@ -111,20 +122,31 @@ def object_mentions(text: str, registry: IndexRegistry, lookup: dict) -> tuple[O
     return tuple(sorted(mentions, key=lambda item: (item.start, item.end)))
 
 
-_OPERATIONS = re.compile(r"换成|改看|切换到|分析|看看|研究|诊断|看")
+_OPERATIONS = re.compile(r"换成|改看|切换到|分析|看看|研究|诊断|看|\b(?:analy[sz]e|look up|check)\b", re.IGNORECASE)
 _SWITCHES = {"换成", "改看", "切换到"}
 _CLAUSE = re.compile(r"[，。！？!?；;,\n]")
 _ASIDE = re.compile(r"[，。！？!?；;,\n]|顺带|顺便|另外|然后|并(?:且)?(?:比较|对比)")
 _OBJECT_QUESTION = re.compile(r"\s*(?:现在|目前|当前)?(?:还)?(?:(?:能|可以|适合|值得)(?:买|卖|持有|投资)|(?:有)?什么|怎么样|如何)")
+_FUTURES_LABEL = r"(?:(?:国内)?期货(?:合约)?|合约|(?:(?:mainland\s+)?china\s+)?futures(?:\s+contract)?)"
+_FUTURES_OBJECT_QUESTION = re.compile(
+    r"[\s，,]*(?:请问\s*)?(?:的\s*)?(?:(?:该|这个)?合约\s*)?(?:现在|目前|当前|今天|最新|最近|近期)?\s*"
+    r"(?:(?:还)?(?:能不能|能否|可以|是否|适合|想要|值不值得|值得|能)(?:再)?(?:开多|做多|开空|做空|买|卖|持有)"
+    r"|(?:会不会|会|能不能|能否|能)(?:涨|跌)"
+    r"|开多|开空|怎么走|怎么看|价格|行情|报价|走势|技术面|成交|持仓|涨跌|日线|K\s*线|涨了|跌了|多空|风险"
+    r"|\b(?:price|quote|history|trend|volume|open interest)\b)",
+    re.IGNORECASE,
+)
 
 
 def _qualification(text: str, operation) -> tuple[str, str]:
     boundaries = list(_CLAUSE.finditer(text[:operation.start()]))
     left = boundaries[-1].end() if boundaries else 0
     prefix = text[left:operation.start()]
-    if re.search(r"(?:不要|别|不想|不必|不用|无需|禁止)[^，。！？!?；;,\n]*$", prefix):
+    if (re.search(r"(?:不要|别|不想|不必|不用|无需|禁止)[^，。！？!?；;,\n]*$", prefix)
+            or operation.group().isascii() and re.search(r"\b(?:do not|don't|never|avoid)\b", prefix, re.IGNORECASE)):
         return "denied", prefix
-    if re.search(r"是否|要不要|能否|可否|如果|假如|假设|(?:^|\s)若", prefix):
+    if (re.search(r"是否|要不要|能否|可否|如果|假如|假设|(?:^|\s)若", prefix)
+            or operation.group().isascii() and re.search(r"\b(?:if|suppose|whether)\b", prefix, re.IGNORECASE)):
         return "uncertain", prefix
     # A comma separates an antecedent from its adjacent consequent, not two
     # independent requests. A sentence/semicolon still ends that relation.
@@ -153,7 +175,13 @@ def _target(text: str, operation, mentions) -> tuple[Optional[ObjectMention], bo
     if not targets:
         return None, False
     first = targets[0].start
-    if not re.fullmatch(r"\s*(?:一下子|一下|下)?\s*[:：（）]*(?:(?:股票|指数|标的)\s*)?", text[start:first]):
+    labels = "股票|指数|标的"
+    if any(item.identity is not None and item.identity.asset_type == "futures" for item in targets):
+        labels += f"|{_FUTURES_LABEL}"
+    if not re.fullmatch(
+        rf"\s*(?:一下子|一下|下)?\s*[:：（）]*(?:(?:{labels})\s*)?",
+        text[start:first], re.IGNORECASE,
+    ):
         return None, False
     identities = {item.identity for item in targets}
     if None in identities or len(identities) != 1 or re.search(r"或者|或|还是", text[start:end]):
@@ -169,6 +197,9 @@ def decide_chat_object(message: str, current: Optional[StockIdentity], registry:
     mentions = object_mentions(text, registry, lookup)
     affirmative, uncertain, denied = [], False, False
     for operation in _OPERATIONS.finditer(text):
+        target, has_evidence = _target(text, operation, mentions)
+        if operation.group().isascii() and (target is None or target.identity.asset_type != "futures"):
+            continue
         qualification, prefix = _qualification(text, operation)
         if qualification == "denied":
             denied = True
@@ -178,7 +209,6 @@ def decide_chat_object(message: str, current: Optional[StockIdentity], registry:
             continue
         if qualification == "comparison":
             continue
-        target, has_evidence = _target(text, operation, mentions)
         switch = operation.group() in _SWITCHES
         if switch or has_evidence:
             affirmative.append((target, switch, "继续" in prefix))
@@ -228,8 +258,14 @@ def decide_chat_object(message: str, current: Optional[StockIdentity], registry:
         return ObjectDecision("confirm", target=target, changes_target=True)
     # Existing standalone code/name entry remains supported, but there is no
     # unique-candidate-in-arbitrary-prose confirmation bypass.
-    standalone = [item for item in mentions if not text[:item.start].strip()
-                  and not text[item.end:].strip(" \t\r\n。！？!?，,")]
+    standalone = [
+        item for item in mentions if not text[item.end:].strip(" \t\r\n。！？!?，,")
+        and (
+            not text[:item.start].strip()
+            or (item.identity is not None and item.identity.asset_type == "futures"
+                and re.fullmatch(rf"\s*{_FUTURES_LABEL}\s*", text[:item.start], re.IGNORECASE))
+        )
+    ]
     if standalone and not denied:
         if standalone[0].identity is None:
             return ObjectDecision("clarify", changes_target=True)
@@ -242,6 +278,8 @@ def decide_chat_object(message: str, current: Optional[StockIdentity], registry:
             if not re.fullmatch(r"\s*(?:请问\s*)?", text[:subject.start]):
                 continue
             question = _OBJECT_QUESTION.match(text, subject.end)
+            if question is None and subject.identity is not None and subject.identity.asset_type == "futures":
+                question = _FUTURES_OBJECT_QUESTION.match(text, subject.end)
             if question is not None:
                 qualification, _prefix = _qualification(text, question)
                 if qualification != "affirmative" or subject.identity is None:

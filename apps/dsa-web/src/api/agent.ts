@@ -33,7 +33,7 @@ export interface ActiveStockContext {
   stock_code: string;
   stock_name: string | null;
   canonical_id: string;
-  asset_type: 'stock' | 'index';
+  asset_type: 'stock' | 'index' | 'futures';
 }
 
 export interface ChatStateFields {
@@ -85,12 +85,12 @@ export function decodeChatState(payload: unknown, source: 'detail' | 'accepted' 
   if (active !== null && (!record(active)
     || typeof active.stock_code !== 'string' || !active.stock_code.trim()
     || typeof active.canonical_id !== 'string' || !active.canonical_id.trim()
-    || (active.asset_type !== 'stock' && active.asset_type !== 'index')
+    || (active.asset_type !== 'stock' && active.asset_type !== 'index' && active.asset_type !== 'futures')
     || (active.stock_name !== null && typeof active.stock_name !== 'string'))) throw invalid();
   return {
     contract: 'authoritative', activeStockContext: active === null ? null : {
       stock_code: active.stock_code as string, stock_name: active.stock_name as string | null,
-      canonical_id: active.canonical_id as string, asset_type: active.asset_type as 'stock' | 'index',
+      canonical_id: active.canonical_id as string, asset_type: active.asset_type as ActiveStockContext['asset_type'],
     },
     sessionStateVersion: version, sessionGeneration: generation as string | null, selectedSkillIds: selected,
   };

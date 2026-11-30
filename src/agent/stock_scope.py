@@ -62,7 +62,7 @@ class StockIdentity:
     def __post_init__(self) -> None:
         if (not isinstance(self.stock_code, str) or not self.stock_code.strip()
                 or not isinstance(self.canonical_id, str) or not self.canonical_id.strip()
-                or self.asset_type not in {"stock", "index"}
+                or self.asset_type not in {"stock", "index", "futures"}
                 or (self.stock_name is not None and not isinstance(self.stock_name, str))):
             raise ValueError("Chat stock identity requires code, canonical_id and asset_type")
 
