@@ -291,7 +291,7 @@ describe('HomePage', () => {
     expect(dashboard.firstElementChild?.className).toContain('min-h-0');
     expect(dashboard.querySelector('.flex-1.flex.min-h-0.overflow-hidden')).toBeTruthy();
     expect(screen.getByTestId('home-dashboard-scroll')).toBeInTheDocument();
-    expect(screen.getByPlaceholderText('输入股票代码或名称，如 600519、贵州茅台、AAPL')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('输入股票代码、名称或期货合约，如 600519、BR2701')).toBeInTheDocument();
     expect(await screen.findByText('趋势维持强势')).toBeInTheDocument();
     expect(
       screen.getByRole('button', {
@@ -346,7 +346,7 @@ describe('HomePage', () => {
 
     expect(await screen.findByText('开始分析')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: '开始分析', level: 3 })).toBeInTheDocument();
-    expect(screen.getByText('输入股票代码进行分析，或从左侧选择历史报告查看。')).toBeInTheDocument();
+    expect(screen.getByText('输入股票代码或完整期货合约代码，或从左侧查看已保存的报告。')).toBeInTheDocument();
     expect(screen.getByText('暂无个股记录')).toBeInTheDocument();
   });
 
@@ -2559,7 +2559,7 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    const input = await screen.findByPlaceholderText('输入股票代码或名称，如 600519、贵州茅台、AAPL');
+    const input = await screen.findByPlaceholderText('输入股票代码、名称或期货合约，如 600519、BR2701');
     fireEvent.change(input, { target: { value: '600519' } });
     fireEvent.click(screen.getByRole('button', { name: '分析' }));
 
@@ -2567,6 +2567,56 @@ describe('HomePage', () => {
       expect(screen.getByText(/股票 600519 正在分析中/)).toBeInTheDocument();
     });
     expect(screen.getByText(/股票 600519 正在分析中/).closest('[role="alert"]')).toBeInTheDocument();
+  });
+
+  it('submits a dated futures contract and reopens the exact contract report from history', async () => {
+    const futuresItem = {
+      id: 41,
+      queryId: 'futures-41',
+      stockCode: 'SHFE.BR2701',
+      stockName: '丁二烯橡胶2701',
+      reportType: 'futures_contract' as const,
+      assetType: 'futures' as const,
+      createdAt: '2026-11-30T09:00:00Z',
+    };
+    vi.mocked(historyApi.getList).mockImplementation(async (params = {}) => ({
+      total: params.reportType === 'market_review' ? 0 : 1,
+      page: 1,
+      limit: 20,
+      items: params.reportType === 'market_review' ? [] : [futuresItem],
+    }));
+    vi.mocked(historyApi.getDetail).mockResolvedValue({
+      meta: { ...futuresItem, reportLanguage: 'zh' },
+      summary: historyReport.summary,
+      details: { futuresAnalysis: {
+        code: 'SHFE.BR2701', product: 'BR', exchange: 'SHFE',
+        quote: { code: 'BR2701', name: '丁二烯橡胶2701', exchange: 'SHFE', category: 'commodity', product: 'BR', price: 13200, changePct: 2, source: '期货来源' },
+        history: { source: '期货日线', rows: [{ date: '2026-11-30', open: 13100, high: 13250, low: 13000, close: 13200 }] },
+        technical: { ma5: 13150, rangeLow: 13000, rangeHigh: 13250, rangeSessions: 1 },
+      } },
+    });
+    vi.mocked(analysisApi.analyzeAsync).mockResolvedValue({ taskId: 'futures-task', status: 'pending' });
+
+    render(<MemoryRouter><HomePage /></MemoryRouter>);
+
+    const input = screen.getByPlaceholderText(/BR2701/);
+    fireEvent.change(input, { target: { value: 'br2701' } });
+    fireEvent.click(screen.getByRole('button', { name: '分析' }));
+    await waitFor(() => expect(analysisApi.analyzeAsync).toHaveBeenCalledWith(expect.objectContaining({
+      stockCode: 'BR2701', skills: undefined, forceRefresh: false,
+    })));
+    expect(await screen.findByRole('img', { name: '合约日 K 线' })).toBeInTheDocument();
+    expect(screen.getByText('来源 期货来源')).toBeInTheDocument();
+    expect(screen.getByText('MA5')).toBeInTheDocument();
+    expect(screen.queryByText('趋势维持强势')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '加入自选' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '重新分析' }));
+    await waitFor(() => expect(analysisApi.analyzeAsync).toHaveBeenLastCalledWith(expect.objectContaining({
+      stockCode: 'SHFE.BR2701', forceRefresh: true,
+    })));
+    fireEvent.click(screen.getByRole('button', { name: '追问 AI' }));
+    expect(navigateMock).toHaveBeenCalledWith(`/chat?stock=SHFE.BR2701&name=${encodeURIComponent('丁二烯橡胶2701')}&recordId=41`);
   });
 
   it('dismisses the duplicate task banner when its close button is clicked', async () => {
@@ -2583,7 +2633,7 @@ describe('HomePage', () => {
       </MemoryRouter>,
     );
 
-    await screen.findByPlaceholderText('输入股票代码或名称，如 600519、贵州茅台、AAPL');
+    await screen.findByPlaceholderText('输入股票代码、名称或期货合约，如 600519、BR2701');
 
     act(() => {
       useStockPoolStore.setState({ duplicateError: '股票 600519 正在分析中，请等待完成' });
@@ -2815,7 +2865,7 @@ describe('HomePage', () => {
       </UiLanguageProvider>,
     );
 
-    fireEvent.change(await screen.findByPlaceholderText('Enter a stock code or name, e.g. 600519, Kweichow Moutai, AAPL'), {
+    fireEvent.change(await screen.findByPlaceholderText('Enter a stock code, name, or futures contract, e.g. AAPL, BR2701'), {
       target: { value: 'AAPL' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Analyze' }));
@@ -3328,7 +3378,7 @@ describe('HomePage', () => {
     await screen.findByText('趋势维持强势');
 
     // Type something else in the search box
-    const input = screen.getByPlaceholderText('输入股票代码或名称，如 600519、贵州茅台、AAPL');
+    const input = screen.getByPlaceholderText('输入股票代码、名称或期货合约，如 600519、BR2701');
     fireEvent.change(input, { target: { value: 'AAPL' } });
 
     // Click "Reanalyze"
@@ -3372,7 +3422,7 @@ describe('HomePage', () => {
     fireEvent.click(await screen.findByRole('button', { name: '策略' }));
     fireEvent.click(screen.getByRole('menuitemradio', { name: /成长质量/ }));
 
-    const input = screen.getByPlaceholderText('输入股票代码或名称，如 600519、贵州茅台、AAPL');
+    const input = screen.getByPlaceholderText('输入股票代码、名称或期货合约，如 600519、BR2701');
     fireEvent.change(input, { target: { value: '600519' } });
     fireEvent.click(screen.getByRole('button', { name: '分析' }));
 

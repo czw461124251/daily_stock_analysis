@@ -33,6 +33,7 @@ import {
   toAssetAwareCodeKey,
 } from '../utils/stockCode';
 import { useStockIndex } from '../hooks/useStockIndex';
+import { normalizeDatedFuturesCodeInput } from '../utils/validation';
 import { useUiLanguage } from '../contexts/UiLanguageContext';
 import {
   BUILTIN_STRATEGY_CATEGORIES,
@@ -572,7 +573,8 @@ const ChatPage: React.FC = () => {
       return;
     }
 
-    if (stockIndexLoading) {
+    const futuresCode = normalizeDatedFuturesCodeInput(rawStockCode);
+    if (stockIndexLoading && !futuresCode) {
       return;
     }
     if (agentStatusChecking) {
@@ -584,7 +586,7 @@ const ChatPage: React.FC = () => {
     // preserved end-to-end; the sanitize contract is untouched and remains the
     // stock fail-open when the registry is unavailable or the code unregistered.
     const registryCanonical = resolveRegisteredIndexCanonical(stockIndex, rawStockCode);
-    const stock = registryCanonical ?? sanitizeFollowUpStockCode(rawStockCode);
+    const stock = futuresCode ?? registryCanonical ?? sanitizeFollowUpStockCode(rawStockCode);
     const name = sanitizeFollowUpStockName(searchParams.get('name'));
     const recordId = parseFollowUpRecordId(searchParams.get('recordId'));
 
@@ -599,7 +601,7 @@ const ChatPage: React.FC = () => {
       stock_code: stock,
       stock_name: name,
     };
-    if (recordId !== undefined) {
+    if (recordId !== undefined && !futuresCode) {
       setIsFollowUpContextLoading(true);
     }
     void resolveChatFollowUpContext({

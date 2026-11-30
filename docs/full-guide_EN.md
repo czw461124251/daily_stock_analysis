@@ -1608,6 +1608,7 @@ For this feature, the product behavior is:
 
 - UI language is independent from generated-content language: `dsa.uiLanguage` (browser persistence) controls shell/login/settings text, while `REPORT_LANGUAGE` controls report text, report-page fixed copy, and Agent Chat replies that omit `context.report_language` (`zh`/`en`/`ko`).
 - Ask Stock supports dated mainland futures contracts. Enter a full code, for example `BR2701`, to retrieve its own quote and daily bars. Replies include source, quote time, volume, open interest and technical measures when available. Follow-up turns reuse the confirmed contract. Futures replies use contract data and technical measures. Equity strategies apply to equities. Missing quote or daily data is reported in the corresponding section.
+- To create a mainland futures contract report from Home, enter a dated contract such as `BR2701` or `SHFE.BR2701` and click Analyze. The background task archives the contract quote, daily bars, moving averages, volume and open interest when available. You can reopen or rerun the report from history, copy its Markdown, or follow up in chat. History accepts both plain and exchange-qualified codes.
 - `dsa.uiLanguage` follows local persistence -> browser language -> default `zh`.
 - This change only adds request-scope report language override parameters; it does not modify `provider`, `model`, `base_url`, or migration/cleanup behavior.
 - PR-level verification output, screenshots, and command logs are maintained in PR description, not in this usage guide.

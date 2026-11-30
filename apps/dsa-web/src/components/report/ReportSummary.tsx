@@ -7,6 +7,7 @@ import { ReportDetails } from './ReportDetails';
 import { ReportDiagnostics } from './ReportDiagnostics';
 import { AnalysisContextSummary } from './AnalysisContextSummary';
 import { MarketReviewReportView } from './MarketReviewReportView';
+import { FuturesContractReport } from './FuturesContractReport';
 import { getReportText, normalizeReportLanguage } from '../../utils/reportLanguage';
 
 interface ReportSummaryProps {
@@ -54,6 +55,19 @@ export const ReportSummary: React.FC<ReportSummaryProps> = ({
         reportLanguage={reportLanguage}
         onOpenRunFlow={onOpenRunFlow}
       />
+    );
+  }
+
+  if (meta.assetType === 'futures' || meta.reportType === 'futures_contract') {
+    return (
+      <div className="space-y-4 pb-8 animate-fade-in">
+        <FuturesContractReport
+          meta={meta}
+          analysis={details?.futuresAnalysis ?? details?.contextSnapshot?.futuresAnalysis}
+          language={reportLanguage}
+        />
+        <ReportDiagnostics recordId={recordId} summary={diagnosticSummary} language={reportLanguage} onOpenRunFlow={onOpenRunFlow} />
+      </div>
     );
   }
 

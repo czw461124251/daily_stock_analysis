@@ -147,6 +147,8 @@ def _stock_bar_group_key(record_code: str, display_code: str) -> str:
     code = str(record_code or "").strip()
     if not code:
         return normalize_stock_code(display_code or "")
+    if asset_type_from_canonical_code(code) == "futures":
+        return display_code
     try:
         target = parse_analysis_target(code)
     except Exception:
@@ -462,6 +464,7 @@ def get_stock_bar(
         })
         items = []
         for display_stock_code, record in visible_records:
+            asset_type = asset_type_from_canonical_code(record.code)
             raw_result = parse_json_field(getattr(record, "raw_result", None))
             model_used = raw_result.get("model_used") if isinstance(raw_result, dict) else None
             sentiment_score = _coalesce_int(
@@ -472,7 +475,7 @@ def get_stock_bar(
                 record.operation_advice,
                 _raw_result_value(raw_result, "operation_advice"),
             )
-            action_fields = build_action_fields(
+            action_fields = {"action": None, "action_label": None} if asset_type == "futures" else build_action_fields(
                 operation_advice=operation_advice,
                 explicit_action=_raw_result_value(raw_result, "action"),
                 report_type=record.report_type,
@@ -501,7 +504,7 @@ def get_stock_bar(
                         record.code,
                         getattr(record, "context_snapshot", None),
                     ),
-                    asset_type=asset_type_from_canonical_code(record.code),
+                    asset_type=asset_type,
                 )
             )
 
@@ -564,6 +567,9 @@ def get_history_detail(
                 }
             )
         
+        if result.get("futures_report") is not None:
+            return AnalysisReport.model_validate(result["futures_report"])
+
         # 从 context_snapshot 中提取价格信息
         # 注意：使用 `is None` 而非 `or`，避免把 0.0（平盘）误判为缺失值；
         # 同时不混用 `change_60d`（60 日累计涨跌幅）作为日内 change_pct 的兜底。

@@ -16,6 +16,7 @@ import re
 from datetime import date, datetime, timedelta
 from typing import Optional, Dict, Any, List, Tuple, TYPE_CHECKING
 
+from data_provider.cn_futures_fetcher import parse_cn_futures_contract
 from data_provider.us_index_mapping import get_us_stock_yf_symbol, normalize_us_hyphen_symbol
 from src.config import get_config, resolve_news_window_days
 from src.formatters import markdown_to_plain_text
@@ -123,6 +124,10 @@ class HistoryService:
                 candidates.append(candidate)
 
         trusted_market = str(market_hint or "").strip().lower()
+        contract = parse_cn_futures_contract(raw_code)
+        if contract is not None:
+            code, exchange = contract
+            return [f"{exchange}.{code}"] if trusted_market in {"", "cn_futures"} else []
         if trusted_market:
             identity = resolve_daily_stock_identity(raw_code, market_hint=trusted_market)
             if identity is None or identity.market != trusted_market:
@@ -357,6 +362,16 @@ class HistoryService:
 
     def _extract_history_market_fields(self, context_snapshot: Any) -> Dict[str, Optional[float]]:
         snapshot_obj = parse_json_field(context_snapshot)
+        futures = snapshot_obj.get("futures_analysis") if isinstance(snapshot_obj, dict) else None
+        if isinstance(futures, dict):
+            quote = futures.get("quote")
+            quote = quote if isinstance(quote, dict) else {}
+            return {
+                "current_price": self._safe_float(quote.get("price")),
+                "change_pct": self._safe_float(quote.get("change_pct")),
+                "volume_ratio": None,
+                "turnover_rate": None,
+            }
         realtime_fields = extract_realtime_detail_fields(snapshot_obj)
 
         volume_ratio = None
@@ -393,6 +408,10 @@ class HistoryService:
         code = str(raw_code or "").strip()
         if not code:
             return code
+        contract = parse_cn_futures_contract(code)
+        if contract is not None:
+            contract_code, exchange = contract
+            return f"{exchange}.{contract_code}"
         from src.services.stock_list_parser import ParseStatus, parse_analysis_target
 
         try:
@@ -411,6 +430,8 @@ class HistoryService:
         return resolve_index_stock_code(code) or code
 
     def _display_market_phase_summary(self, stock_code: str, context_snapshot: Any) -> Any:
+        if parse_cn_futures_contract(stock_code) is not None:
+            return None
         return rebuild_market_phase_summary_for_stock_code(
             self._display_stock_code(stock_code),
             context_snapshot,
@@ -748,6 +769,10 @@ class HistoryService:
         """
         Convert an AnalysisHistory ORM record to a detail response dict.
         """
+        from src.services.cn_futures_analysis_service import (
+            FUTURES_CONTRACT_REPORT_TYPE, build_saved_cn_futures_analysis_result,
+        )
+
         raw_result = parse_json_field(record.raw_result)
 
         model_used = (raw_result or {}).get("model_used") if isinstance(raw_result, dict) else None
@@ -782,6 +807,11 @@ class HistoryService:
         action_fields = self._decision_action_fields_for_record(record, raw_result)
         display_code = self._display_stock_code(record.code)
         market_phase_summary = self._display_market_phase_summary(record.code, context_snapshot)
+        futures_result = None
+        if getattr(record, "report_type", None) == FUTURES_CONTRACT_REPORT_TYPE:
+            futures_result = build_saved_cn_futures_analysis_result(record)
+            if futures_result is None:
+                raise ValueError("Archived futures contract analysis is unavailable")
         return {
             "id": record.id,
             "query_id": record.query_id,
@@ -797,19 +827,22 @@ class HistoryService:
             "action_label": action_fields["action_label"],
             "trend_prediction": record.trend_prediction,
             "sentiment_score": record.sentiment_score,
-            "sentiment_label": self._get_sentiment_label(record.sentiment_score or 50),
+            "sentiment_label": None if futures_result else self._get_sentiment_label(record.sentiment_score or 50),
             "ideal_buy": sniper_points.get("ideal_buy"),
             "secondary_buy": sniper_points.get("secondary_buy"),
             "stop_loss": sniper_points.get("stop_loss"),
             "take_profit": sniper_points.get("take_profit"),
             "news_content": market_review_content or record.news_content,
-            "empty_news_disclosure": news_disclosure,
+            "empty_news_disclosure": None if futures_result else news_disclosure,
             "raw_result": raw_result,
             "context_snapshot": context_snapshot,
             "market_phase_summary": market_phase_summary,
+            **({"futures_report": futures_result["report"]} if futures_result else {}),
         }
 
     def _decision_action_fields_for_record(self, record, raw_result: Any) -> Dict[str, Any]:
+        if self._asset_type_for_record(record) == "futures":
+            return {"action": None, "action_label": None}
         raw = raw_result if isinstance(raw_result, dict) else {}
         return display_action_fields(
             operation_advice=raw.get("operation_advice") or getattr(record, "operation_advice", None),
@@ -993,6 +1026,8 @@ class HistoryService:
             logger.warning(f"get_markdown_report: record not found for {record_id}")
             return None
 
+        from src.services.cn_futures_analysis_service import FUTURES_CONTRACT_REPORT_TYPE
+
         # Rebuild AnalysisResult from raw_result
         raw_result = parse_json_field(record.raw_result)
         if not raw_result:
@@ -1002,7 +1037,14 @@ class HistoryService:
                 record_id=record_id
             )
 
-        if getattr(record, "report_type", None) == "market_review":
+        report_type = getattr(record, "report_type", None)
+        if report_type == FUTURES_CONTRACT_REPORT_TYPE:
+            markdown_report = raw_result.get("raw_response") if isinstance(raw_result, dict) else None
+            if isinstance(markdown_report, str) and markdown_report.strip():
+                return markdown_report
+            raise MarkdownReportGenerationError("Futures analysis report has no archived Markdown", record_id)
+
+        if report_type == "market_review":
             markdown_report = self._extract_market_review_content(record, raw_result)
             if markdown_report:
                 return markdown_report

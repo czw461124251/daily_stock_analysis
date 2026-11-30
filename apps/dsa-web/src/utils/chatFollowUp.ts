@@ -1,9 +1,9 @@
 import type { AnalysisReport } from '../types/analysis';
 import { historyApi } from '../api/history';
-import { looksLikeStockCode, validateStockCode } from './validation';
+import { looksLikeStockCode, normalizeDatedFuturesCodeInput, validateStockCode } from './validation';
 import { resolveActiveUiLanguage } from './format';
 import { normalizeStockCode, resolveRegisteredIndexCanonical } from './stockCode';
-import type { RegisteredIndexIdentity } from './stockCode';
+import type { AssetAwareAssetType, RegisteredIndexIdentity } from './stockCode';
 import type { UiLanguage } from '../i18n/uiText';
 
 export interface ChatFollowUpContext {
@@ -112,15 +112,22 @@ export function buildFollowUpPrompt(
   stockName: string | null,
   language?: UiLanguage,
 ): string {
+  const isEnglish = resolveActiveUiLanguage(language) === 'en';
+  if (normalizeDatedFuturesCodeInput(stockCode)) {
+    return isEnglish
+      ? `Analyze China futures ${stockCode}, focusing on the quote and daily bars.`
+      : `请分析国内期货 ${stockCode}，重点看报价和日线走势。`;
+  }
   const displayName = stockName ? `${stockName}(${stockCode})` : stockCode;
-  return resolveActiveUiLanguage(language) === 'en'
+  return isEnglish
     ? `Please analyze ${displayName} in depth`
     : `请深入分析 ${displayName}`;
 }
 
-function reportIdentityKey(code: string, index: ReadonlyArray<RegisteredIndexIdentity>, type?: 'stock' | 'index'): string | null {
+function reportIdentityKey(code: string, index: ReadonlyArray<RegisteredIndexIdentity>, type?: AssetAwareAssetType): string | null {
   const trimmed = code.trim();
   if (!trimmed) return null;
+  if (type === 'futures') return `futures:${trimmed.toUpperCase()}`;
   const registeredIndex = type !== 'stock' ? resolveRegisteredIndexCanonical(index, trimmed) : null;
   if (type === 'index' || registeredIndex) return `index:${registeredIndex ?? trimmed.toLowerCase()}`;
   const folded = trimmed.toUpperCase();
@@ -155,12 +162,14 @@ export function buildChatFollowUpContext(
   stockName: string | null,
   report?: AnalysisReport | null,
   index: ReadonlyArray<RegisteredIndexIdentity> = [],
-  assetType?: 'stock' | 'index',
+  assetType?: AssetAwareAssetType,
 ): ChatFollowUpContext {
   const context: ChatFollowUpContext = {
     stock_code: stockCode,
     stock_name: stockName,
   };
+
+  if (normalizeDatedFuturesCodeInput(stockCode)) return context;
 
   const requestKey = reportIdentityKey(stockCode, index, assetType);
   const reportKey = report?.meta?.stockCode
@@ -196,7 +205,7 @@ export async function resolveChatFollowUpContext({
   recordId,
   index = [],
 }: ResolveChatFollowUpContextParams): Promise<ChatFollowUpContext> {
-  if (!recordId) {
+  if (!recordId || normalizeDatedFuturesCodeInput(stockCode)) {
     return buildChatFollowUpContext(stockCode, stockName);
   }
 

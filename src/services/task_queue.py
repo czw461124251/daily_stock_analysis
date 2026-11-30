@@ -56,15 +56,12 @@ def _dedupe_task_key(
     """
     Build the duplicate-detection key for a submitted task.
 
-    Index targets dedupe by their canonical id (``sh000016`` / ``csi930955``),
-    so an index never collapses with a same-digit stock (``000016``) and
-    registered CSI aliases converge to one key. Stock targets keep the legacy
-    code-based key, preserving existing dedup semantics for
-    ``600519``/``600519.SH`` and friends.
+    Typed index and futures targets dedupe by their canonical id. Stocks keep
+    the legacy code-based key.
     """
     from src.services.stock_list_parser import ParseStatus
 
-    if analysis_target is not None and analysis_target.asset_type == ParseStatus.INDEX:
+    if analysis_target is not None and analysis_target.asset_type in {ParseStatus.INDEX, ParseStatus.FUTURES}:
         return analysis_target.canonical_id
     return _dedupe_stock_code_key(stock_code)
 
@@ -72,21 +69,16 @@ def _dedupe_task_key(
 def asset_type_from_analysis_target(analysis_target: Optional[Any]) -> Optional[str]:
     """Derive the optional ``asset_type`` from a submitted analysis target.
 
-    Uses the parser target only (never re-guesses from the code). Registered
-    index targets (``ParseStatus.INDEX``) yield ``"index"``, explicit stock
-    targets yield ``"stock"``, and targets that were not carried downstream
-    (plain stock submissions, market review) yield ``None`` so the field is
-    simply omitted from task payloads — keeping legacy clients compatible.
+    Uses the parser target only. Plain stock submissions and market reviews
+    can still omit the field.
     """
     from src.services.stock_list_parser import ParseStatus
 
     if analysis_target is None:
         return None
     asset_type = getattr(analysis_target, "asset_type", None)
-    if asset_type == ParseStatus.INDEX:
-        return "index"
-    if asset_type == ParseStatus.STOCK:
-        return "stock"
+    if asset_type in (ParseStatus.INDEX, ParseStatus.FUTURES, ParseStatus.STOCK):
+        return asset_type
     return None
 
 
@@ -133,7 +125,7 @@ class TaskInfo:
     # 避免 key 生成/移除不一致导致 _analyzing_stocks 残留。
     dedupe_key: Optional[str] = None
     analysis_target: Optional[Any] = None
-    # parser 来源的可选资产类型（``index``/``stock``/``None``）；SSE 与任务列表
+    # parser 来源的可选资产类型；SSE 与任务列表
     # 从这里透传，不得在消费端重新猜测。
     asset_type: Optional[str] = None
     
@@ -456,8 +448,8 @@ class AnalysisTaskQueue:
         - Duplicate stocks are skipped and recorded in duplicates.
         - If executor submission fails, the current batch is rolled back.
         - ``analysis_targets`` is an optional per-code structured target list.
-          Index targets dedupe by ``canonical_id`` (never collapsing with a
-          same-digit stock); stock targets keep the legacy code-based key.
+          Index and futures targets dedupe by ``canonical_id``; stock targets
+          keep the legacy code-based key.
         """
         self.validate_selection_source(selection_source)
 
@@ -465,33 +457,25 @@ class AnalysisTaskQueue:
         duplicates: List[DuplicateTaskError] = []
         created_task_ids: List[str] = []
 
-        # Align per-code targets with the canonicalized code list. Index targets
-        # keep their parser canonical id (lowercase ``sh000016`` / ``csi930955``)
-        # so the pipeline and fetchers see the exact identity the API resolved;
-        # stock codes keep the legacy canonicalization path.
-        targets_by_index: Dict[int, Any] = {}
+        # Keep each structured target with its code as blank entries are dropped.
+        from src.services.stock_list_parser import ParseStatus
+
+        canonical_entries = []
         for idx, code in enumerate(stock_codes):
             target = (
                 analysis_targets[idx]
                 if analysis_targets is not None and idx < len(analysis_targets)
                 else None
             )
-            if target is not None and getattr(target, "asset_type", None) == "index":
-                targets_by_index[idx] = target
-
-        canonical_codes = []
-        for idx, code in enumerate(stock_codes):
-            target = targets_by_index.get(idx)
-            if target is not None:
-                canonical_codes.append(target.canonical_id)
+            if target is not None and target.asset_type in (ParseStatus.INDEX, ParseStatus.FUTURES):
+                canonical_entries.append((target.canonical_id, target))
             else:
                 normalized = resolve_index_stock_code_for_analysis(code)
                 if normalized:
-                    canonical_codes.append(normalized)
+                    canonical_entries.append((normalized, None))
 
         with self._data_lock:
-            for idx, stock_code in enumerate(canonical_codes):
-                analysis_target = targets_by_index.get(idx)
+            for stock_code, analysis_target in canonical_entries:
                 dedupe_key = _dedupe_task_key(stock_code, analysis_target)
                 if dedupe_key in self._analyzing_stocks:
                     existing_task_id = self._analyzing_stocks[dedupe_key]
@@ -500,6 +484,12 @@ class AnalysisTaskQueue:
 
                 task_id = uuid.uuid4().hex
                 task_skills = list(skills) if skills is not None else None
+                asset_type = asset_type_from_analysis_target(analysis_target)
+                task_report_type = report_type
+                if asset_type == ParseStatus.FUTURES:
+                    from src.services.cn_futures_analysis_service import FUTURES_CONTRACT_REPORT_TYPE
+
+                    task_report_type = FUTURES_CONTRACT_REPORT_TYPE
                 task_info = TaskInfo(
                     task_id=task_id,
                     trace_id=task_id,
@@ -507,7 +497,7 @@ class AnalysisTaskQueue:
                     stock_name=stock_name,
                     status=TaskStatus.PENDING,
                     message="任务已加入队列",
-                    report_type=report_type,
+                    report_type=task_report_type,
                     analysis_phase=analysis_phase or "auto",
                     original_query=original_query,
                     selection_source=selection_source,
@@ -517,7 +507,7 @@ class AnalysisTaskQueue:
                     report_language=report_language,
                     dedupe_key=dedupe_key,
                     analysis_target=analysis_target,
-                    asset_type=asset_type_from_analysis_target(analysis_target),
+                    asset_type=asset_type,
                 )
                 self._tasks[task_id] = task_info
                 self._analyzing_stocks[dedupe_key] = task_id
@@ -796,12 +786,6 @@ class AnalysisTaskQueue:
         self._broadcast_event("task_started", task.to_dict())
         
         try:
-            # 导入分析服务（延迟导入避免循环依赖）
-            from src.services.analysis_service import AnalysisService
-            
-            # 执行分析
-            service = AnalysisService()
-
             def _on_progress(progress: int, message: str) -> None:
                 self.update_task_progress(task_id, progress, message)
 
@@ -815,21 +799,40 @@ class AnalysisTaskQueue:
                     trigger_source=query_source,
                     event_sink=lambda event: self.append_task_flow_event(task_id, event),
                 )
-            result = service.analyze_stock(
-                stock_code=stock_code,
-                report_type=report_type,
-                force_refresh=force_refresh,
-                query_id=task_id,
-                trace_id=trace_id,
-                send_notification=notify,
-                progress_callback=_on_progress,
-                skills=skills,
-                analysis_phase=analysis_phase,
-                query_source=query_source,
-                portfolio_context=portfolio_context,
-                report_language=report_language,
-                analysis_target=analysis_target,
-            )
+            failure = None
+            if getattr(task, "asset_type", None) == "futures":
+                from src.services.cn_futures_analysis_service import analyze_cn_futures_contract
+
+                result = analyze_cn_futures_contract(
+                    stock_code,
+                    query_id=task_id,
+                    trace_id=trace_id,
+                    report_type=report_type,
+                    send_notification=notify,
+                    progress_callback=_on_progress,
+                    report_language=report_language,
+                )
+            else:
+                from src.services.analysis_service import AnalysisService
+
+                service = AnalysisService()
+                result = service.analyze_stock(
+                    stock_code=stock_code,
+                    report_type=report_type,
+                    force_refresh=force_refresh,
+                    query_id=task_id,
+                    trace_id=trace_id,
+                    send_notification=notify,
+                    progress_callback=_on_progress,
+                    skills=skills,
+                    analysis_phase=analysis_phase,
+                    query_source=query_source,
+                    portfolio_context=portfolio_context,
+                    report_language=report_language,
+                    analysis_target=analysis_target,
+                )
+                if not result:
+                    failure = service.last_error
             reset_run_diagnostic_context(diag_token)
             diag_token = None
             
@@ -862,7 +865,7 @@ class AnalysisTaskQueue:
                 return result
             else:
                 # 分析返回空结果
-                raise Exception(service.last_error or "分析返回空结果")
+                raise RuntimeError(failure or "分析返回空结果")
                 
         except Exception as e:
             if "diag_token" in locals():

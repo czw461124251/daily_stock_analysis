@@ -6,6 +6,7 @@ import type {
   AnalysisReport,
   HistoryListResponse,
   StockBarResponse,
+  TaskAccepted,
   TaskInfo,
   TaskListResponse,
 } from '../../types/analysis';
@@ -705,6 +706,61 @@ describe('stockPoolStore', () => {
     expect(historyApi.getDetail).toHaveBeenCalledWith(2);
     expect(state.historyItems.map((item) => item.id)).toEqual([2, 1]);
     expect(state.selectedReport?.meta.id).toBe(2);
+  });
+
+  it.each(['before', 'after'] as const)('opens the exact submitted futures report when SSE completes %s the HTTP acknowledgment', async (order) => {
+    const futuresTask = createTask({ taskId: 'submitted-futures', stockCode: 'SHFE.BR2701', reportType: 'futures_contract', assetType: 'futures', status: 'completed' });
+    const saved = {
+      ...historyItem, id: 6, stockCode: futuresTask.stockCode, queryId: futuresTask.taskId,
+      reportType: 'futures_contract' as const, assetType: 'futures' as const,
+    };
+    const unrelated = { ...saved, id: 7, queryId: 'background-futures' };
+    const completedHistory = { total: 3, page: 1, limit: 20, items: [unrelated, saved, historyItem] };
+    const ack = createDeferred<TaskAccepted>();
+    useStockPoolStore.setState({ selectedReport: historyReport, historyItems: [historyItem] });
+    vi.mocked(analysisApi.analyzeAsync).mockReturnValueOnce(ack.promise);
+    vi.mocked(historyApi.getList).mockResolvedValue({ ...completedHistory, total: 1, items: [historyItem] });
+    vi.mocked(historyApi.getDetail).mockResolvedValue({ ...historyReport, meta: { ...historyReport.meta, ...saved } });
+    const submit = useStockPoolStore.getState().submitAnalysis({ stockCode: 'BR2701' });
+
+    if (order === 'before') {
+      vi.mocked(historyApi.getList).mockResolvedValueOnce(completedHistory);
+      await useStockPoolStore.getState().refreshHistoryForCompletedTask(futuresTask);
+      expect(useStockPoolStore.getState().selectedReport?.meta.id).toBe(1);
+      expect(historyApi.getDetail).not.toHaveBeenCalled();
+    }
+
+    ack.resolve({ taskId: futuresTask.taskId, status: 'pending' });
+    await submit;
+
+    if (order === 'after') {
+      vi.mocked(historyApi.getList).mockResolvedValueOnce({ ...completedHistory, items: [unrelated, historyItem] });
+      await useStockPoolStore.getState().refreshHistoryForCompletedTask({ ...futuresTask, taskId: 'background-futures' });
+      expect(useStockPoolStore.getState().selectedReport?.meta.id).toBe(1);
+      vi.mocked(historyApi.getList).mockResolvedValueOnce(completedHistory);
+      await useStockPoolStore.getState().refreshHistoryForCompletedTask(futuresTask);
+    }
+
+    await vi.waitFor(() => expect(useStockPoolStore.getState().selectedReport?.meta.id).toBe(saved.id));
+    expect(historyApi.getDetail).toHaveBeenCalledExactlyOnceWith(saved.id);
+  });
+
+  it('keeps the newer manually selected report when a submitted futures task completes', async () => {
+    const futuresTask = createTask({ taskId: 'submitted-futures', stockCode: 'SHFE.BR2701', reportType: 'futures_contract', assetType: 'futures', status: 'completed' });
+    const saved = { ...historyItem, id: 6, queryId: futuresTask.taskId, stockCode: futuresTask.stockCode, assetType: 'futures' as const };
+    const manuallySelected = { ...historyReport, meta: { ...historyReport.meta, id: 3 } };
+    useStockPoolStore.setState({ selectedReport: historyReport, historyItems: [historyItem] });
+    vi.mocked(analysisApi.analyzeAsync).mockResolvedValueOnce({ taskId: futuresTask.taskId, status: 'pending' });
+    vi.mocked(historyApi.getList).mockResolvedValue({ total: 1, page: 1, limit: 20, items: [historyItem] });
+    await useStockPoolStore.getState().submitAnalysis({ stockCode: 'BR2701' });
+    vi.mocked(historyApi.getDetail).mockResolvedValueOnce(manuallySelected);
+    await useStockPoolStore.getState().selectHistoryItem(3);
+
+    vi.mocked(historyApi.getList).mockResolvedValueOnce({ total: 2, page: 1, limit: 20, items: [saved, historyItem] });
+    await useStockPoolStore.getState().refreshHistoryForCompletedTask(futuresTask);
+
+    expect(useStockPoolStore.getState().selectedReport?.meta.id).toBe(3);
+    expect(historyApi.getDetail).toHaveBeenCalledExactlyOnceWith(3);
   });
 
   it('selects the completed-task report after an overlapping refresh supersedes the original request', async () => {

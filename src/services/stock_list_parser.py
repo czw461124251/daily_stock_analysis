@@ -122,11 +122,11 @@ def serialize_stock_list(value: str) -> str:
 # Phase 1: structured analysis-target parsing.
 # ---------------------------------------------------------------------------
 # Status enum encoded as plain strings (no stdlib enum dependency) so they
-# serialize cleanly to JSON in API responses later on. Keep the three values
-# stable; downstream phases will branch on these.
+# serialize cleanly to JSON in API responses later on.
 class ParseStatus:
     STOCK = "stock"
     INDEX = "index"
+    FUTURES = "futures"
     UNSUPPORTED = "unsupported"
 
 
@@ -272,13 +272,13 @@ class IndexEntry:
 
 @dataclass(frozen=True)
 class AnalysisTarget:
-    """Structured result of :func:`parse_analysis_target`."""
+    """A structured identity resolved by an analysis entry point."""
 
     raw_input: str
     asset_type: str  # one of ParseStatus.*
     canonical_id: str
     display_code: str
-    exchange: str  # 'SH' / 'SZ' / 'BJ' / 'HK' / 'US' / 'UNKNOWN'
+    exchange: str
     unsupported_reason: Optional[str] = None
     # Diagnostic breadcrumbs — not part of the public contract, but kept so
     # downstream phases can render sane error UI without re-parsing.

@@ -8,6 +8,18 @@ interface ValidationResult {
 }
 
 const SUPPORTED_QUERY_CHARACTERS = /^[A-Z0-9.\u3400-\u9FFF\s]+$/;
+const DATED_FUTURES_CODE = /^[A-Z]{1,4}\d{1,2}(?:0[1-9]|1[0-2])$/;
+const FUTURES_VENUE_CODE = /^(?:SHFE|INE|DCE|CZCE|CZC|ZCE|CFFEX|GFEX)$/;
+
+/** Accept the shape of a dated contract. The API verifies its product and venue. */
+export function normalizeDatedFuturesCodeInput(value: string | null | undefined): string | null {
+  const code = value?.trim().toUpperCase() ?? '';
+  const [left, right, extra] = code.split(/[.:]/);
+  if (right === undefined) return DATED_FUTURES_CODE.test(left) ? code : null;
+  if (extra !== undefined) return null;
+  return (FUTURES_VENUE_CODE.test(left) && DATED_FUTURES_CODE.test(right))
+    || (FUTURES_VENUE_CODE.test(right) && DATED_FUTURES_CODE.test(left)) ? code : null;
+}
 
 const STOCK_CODE_PATTERNS = [
   /^\d{6}$/, // A-share 6-digit code

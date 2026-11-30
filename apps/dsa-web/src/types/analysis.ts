@@ -4,11 +4,12 @@
  */
 
 import type { ResearchArtifact } from './researchArtifact';
+import type { AssetAwareAssetType } from '../utils/stockCode';
 
 // ============ Request Types ============
 
 export type StockReportType = 'simple' | 'detailed' | 'full' | 'brief';
-export type ReportType = StockReportType | 'market_review';
+export type ReportType = StockReportType | 'market_review' | 'futures_contract';
 export type AnalysisPhase = 'auto' | 'premarket' | 'intraday' | 'postmarket';
 export type MarketReviewRegion = 'cn' | 'hk' | 'us' | 'jp' | 'kr' | 'tw' | 'au' | 'cn_futures';
 
@@ -84,7 +85,7 @@ export interface ReportMeta {
   changePct?: number;
   modelUsed?: string;  // 历史元数据快照，仅用于展示，不用于运行时模型选择
   marketPhaseSummary?: MarketPhaseSummary | null;
-  assetType?: 'stock' | 'index';  // 后端权威资产类型；index 用于隐藏 stock-only 自选操作
+  assetType?: AssetAwareAssetType;
 }
 
 /** Sentiment label */
@@ -328,6 +329,47 @@ export interface MarketReviewFuturesRow {
   isMain?: boolean;
 }
 
+export interface FuturesAnalysisBar {
+  date: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume?: number | null;
+  turnover?: number | null;
+  openInterest?: number | null;
+  settlement?: number | null;
+}
+
+export interface FuturesContractAnalysis {
+  code: string;
+  contractCode?: string;
+  name?: string | null;
+  product: string;
+  exchange: string;
+  quote?: (MarketReviewFuturesRow & {
+    open?: number | null;
+    high?: number | null;
+    low?: number | null;
+    settlement?: number | null;
+    prevSettlement?: number | null;
+    turnover?: number | null;
+    priceBasis?: string | null;
+  }) | null;
+  history?: { source?: string | null; rows: FuturesAnalysisBar[] } | null;
+  technical?: {
+    ma5?: number | null;
+    ma10?: number | null;
+    ma20?: number | null;
+    rangeLow?: number | null;
+    rangeHigh?: number | null;
+    rangeSessions?: number | null;
+    latestBarDate?: string | null;
+  } | null;
+  limitations?: string[];
+  markdown?: string;
+}
+
 export interface MarketReviewFuturesGroup {
   key: string;
   label: string;
@@ -456,7 +498,11 @@ export interface ReportDetails {
   newsContent?: string;
   emptyNewsDisclosure?: string;
   rawResult?: Record<string, unknown>;
-  contextSnapshot?: Record<string, unknown> & { marketReviewPayload?: MarketReviewPayload };
+  contextSnapshot?: Record<string, unknown> & {
+    marketReviewPayload?: MarketReviewPayload;
+    futuresAnalysis?: FuturesContractAnalysis;
+  };
+  futuresAnalysis?: FuturesContractAnalysis;
   analysisContextPackOverview?: AnalysisContextPackOverview | null;
   financialReport?: Record<string, unknown>;
   dividendMetrics?: Record<string, unknown>;
@@ -535,7 +581,7 @@ export interface BatchTaskAcceptedItem {
   status: 'pending' | 'processing';
   message?: string;
   analysisPhase?: AnalysisPhase;
-  assetType?: 'stock' | 'index';
+  assetType?: AssetAwareAssetType;
 }
 
 export interface BatchDuplicateTaskItem {
@@ -597,7 +643,7 @@ export interface TaskInfo {
   analysisPhase?: AnalysisPhase;
   skills?: string[];
   region?: string;
-  assetType?: 'stock' | 'index';
+  assetType?: AssetAwareAssetType;
 }
 
 /** Task list response */
@@ -638,7 +684,7 @@ export interface HistoryItem {
   turnoverRate?: number;
   modelUsed?: string;  // 历史元数据快照，仅用于列表展示，不影响运行时调用与路由
   marketPhaseSummary?: MarketPhaseSummary | null;
-  assetType?: 'stock' | 'index';
+  assetType?: AssetAwareAssetType;
   createdAt: string;
 }
 
@@ -700,7 +746,7 @@ export interface StockBarItem {
   lastAnalysisTime?: string;
   modelUsed?: string;
   marketPhaseSummary?: MarketPhaseSummary | null;
-  assetType?: 'stock' | 'index';
+  assetType?: AssetAwareAssetType;
 }
 
 export interface StockBarResponse {

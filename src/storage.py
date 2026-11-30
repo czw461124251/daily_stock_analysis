@@ -353,8 +353,8 @@ class AnalysisHistory(Base):
     # 关联查询链路
     query_id = Column(String(64), index=True)
 
-    # 股票信息
-    code = Column(String(10), nullable=False, index=True)
+    # 标的信息，含 EXCHANGE.CONTRACT 期货合约代码
+    code = Column(String(32), nullable=False, index=True)
     name = Column(String(50))
     report_type = Column(String(16), index=True)
 

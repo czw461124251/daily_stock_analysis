@@ -1390,6 +1390,23 @@ describe('ChatPage', () => {
     });
   });
 
+  it('uses the exact futures report code for follow-up without the stock registry or stock history payload', async () => {
+    mockStockIndexState.index = [];
+    mockStockIndexState.loading = true;
+    const name = '丁二烯橡胶2701';
+    render(<MemoryRouter initialEntries={[`/chat?stock=SHFE.BR2701&name=${encodeURIComponent(name)}&recordId=41`]}><ChatPage /></MemoryRouter>);
+
+    const input = await screen.findByPlaceholderText(/分析 600519/);
+    const message = '请分析国内期货 SHFE.BR2701，重点看报价和日线走势。';
+    await waitFor(() => expect(input).toHaveValue(message));
+    expect(historyApi.getDetail).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(mockStartStream).toHaveBeenCalledWith(expect.objectContaining({
+      message,
+      context: { stock_code: 'SHFE.BR2701', stock_name: name },
+    }), expect.anything()));
+  });
+
   it('allows sending with base follow-up context before report hydration completes', async () => {
     const deferred = createDeferred<Awaited<ReturnType<typeof historyApi.getDetail>>>();
 

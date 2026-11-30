@@ -187,6 +187,7 @@ export const StockHistoryTrendDrawer: React.FC<StockHistoryTrendDrawerProps> = (
 }) => {
   const { language, t } = useUiLanguage();
   const currentRecordId = report.meta.id;
+  const isFutures = report.meta.assetType === 'futures' || report.meta.reportType === 'futures_contract';
   const [selectedRecordId, setSelectedRecordId] = useState(currentRecordId);
   const actionLabels = useMemo(() => buildDecisionActionLabelMap(t), [t]);
   const summary = useMemo(
@@ -253,18 +254,22 @@ export const StockHistoryTrendDrawer: React.FC<StockHistoryTrendDrawerProps> = (
               value={t('stockTrend.modelCountSuffix', { count: total || items.length })}
               hint={t('stockTrend.latestTime', { time: summary.latestTime })}
             />
-            <MetricCard label={t('stockTrend.currentAdvice')} value={summary.currentAdvice} />
-            <MetricCard
-              label={t('stockTrend.currentScore')}
-              value={formatNumber(summary.currentScore, 0)}
-              hint={t('stockTrend.averageScore', { score: formatNumber(summary.averageScore, 1) })}
-            />
-            <MetricCard
-              label={t('stockTrend.model')}
-              value={summary.currentModel}
-              hint={t('stockTrend.historyModelCount', { count: summary.modelCount })}
-              title={summary.modelSummary}
-            />
+            {!isFutures ? (
+              <>
+                <MetricCard label={t('stockTrend.currentAdvice')} value={summary.currentAdvice} />
+                <MetricCard
+                  label={t('stockTrend.currentScore')}
+                  value={formatNumber(summary.currentScore, 0)}
+                  hint={t('stockTrend.averageScore', { score: formatNumber(summary.averageScore, 1) })}
+                />
+                <MetricCard
+                  label={t('stockTrend.model')}
+                  value={summary.currentModel}
+                  hint={t('stockTrend.historyModelCount', { count: summary.modelCount })}
+                  title={summary.modelSummary}
+                />
+              </>
+            ) : null}
           </div>
 
           <Card variant="bordered" padding="md" className="home-panel-card">
@@ -292,8 +297,8 @@ export const StockHistoryTrendDrawer: React.FC<StockHistoryTrendDrawerProps> = (
             </div>
 
             <div className="mt-4 overflow-hidden rounded-xl border border-border/60 bg-card/30">
-              <table className="w-full table-fixed text-left text-sm">
-                <colgroup>
+              <table className={`w-full ${isFutures ? 'table-auto' : 'table-fixed'} text-left text-sm`}>
+                {!isFutures ? <colgroup>
                   <col className="w-[15%]" />
                   <col className="w-[11%]" />
                   <col className="w-[7%]" />
@@ -303,17 +308,21 @@ export const StockHistoryTrendDrawer: React.FC<StockHistoryTrendDrawerProps> = (
                   <col className="w-[9%]" />
                   <col className="w-[22%]" />
                   <col className="w-[11%]" />
-                </colgroup>
+                </colgroup> : null}
                 <thead className="border-b border-border/60 bg-background/35 text-xs text-secondary-text">
                   <tr>
                     <th className="whitespace-nowrap px-4 py-3 font-medium">{t('stockTrend.time')}</th>
-                    <th className="whitespace-nowrap px-4 py-3 font-medium">{t('stockTrend.result')}</th>
-                    <th className="whitespace-nowrap px-4 py-3 font-medium">{t('stockTrend.score')}</th>
-                    <th className="whitespace-nowrap px-4 py-3 font-medium">{t('stockTrend.stockPrice')}</th>
-                    <th className="whitespace-nowrap px-4 py-3 font-medium">{t('stockTrend.changePct')}</th>
-                    <th className="whitespace-nowrap px-4 py-3 font-medium">{t('stockTrend.volumeRatio')}</th>
-                    <th className="whitespace-nowrap px-4 py-3 font-medium">{t('stockTrend.turnoverRate')}</th>
-                    <th className="whitespace-nowrap px-4 py-3 font-medium">{t('stockTrend.model')}</th>
+                    {!isFutures ? <>
+                      <th className="whitespace-nowrap px-4 py-3 font-medium">{t('stockTrend.result')}</th>
+                      <th className="whitespace-nowrap px-4 py-3 font-medium">{t('stockTrend.score')}</th>
+                    </> : null}
+                    <th className="whitespace-nowrap px-4 py-3 font-medium">{t(isFutures ? 'stockTrend.contractPrice' : 'stockTrend.stockPrice')}</th>
+                    <th className="whitespace-nowrap px-4 py-3 font-medium">{t(isFutures ? 'stockTrend.futuresChange' : 'stockTrend.changePct')}</th>
+                    {!isFutures ? <>
+                      <th className="whitespace-nowrap px-4 py-3 font-medium">{t('stockTrend.volumeRatio')}</th>
+                      <th className="whitespace-nowrap px-4 py-3 font-medium">{t('stockTrend.turnoverRate')}</th>
+                      <th className="whitespace-nowrap px-4 py-3 font-medium">{t('stockTrend.model')}</th>
+                    </> : null}
                     <th className="whitespace-nowrap px-4 py-3 font-medium">{t('stockTrend.table.action')}</th>
                   </tr>
                 </thead>
@@ -334,36 +343,40 @@ export const StockHistoryTrendDrawer: React.FC<StockHistoryTrendDrawerProps> = (
                         <td className="whitespace-nowrap px-3 py-3 font-mono text-sm text-secondary-text">
                           {formatHistoryTime(item.createdAt, language)}
                         </td>
-                        <td className="whitespace-nowrap px-3 py-3">
-                          <Badge
-                            variant={getDecisionActionTone(item.action, item.actionLabel, item.operationAdvice)}
-                            size="sm"
-                            className="shadow-none"
+                        {!isFutures ? <>
+                          <td className="whitespace-nowrap px-3 py-3">
+                            <Badge
+                              variant={getDecisionActionTone(item.action, item.actionLabel, item.operationAdvice)}
+                              size="sm"
+                              className="shadow-none"
+                            >
+                              {formatAdvice(item, actionLabels)}
+                            </Badge>
+                          </td>
+                          <td
+                            className="px-3 py-3 font-mono text-lg font-semibold"
+                            style={sentimentColor ? { color: sentimentColor } : undefined}
                           >
-                            {formatAdvice(item, actionLabels)}
-                          </Badge>
-                        </td>
-                        <td
-                          className="px-3 py-3 font-mono text-lg font-semibold"
-                          style={sentimentColor ? { color: sentimentColor } : undefined}
-                        >
-                          {formatNumber(item.sentimentScore, 0)}
-                        </td>
+                            {formatNumber(item.sentimentScore, 0)}
+                          </td>
+                        </> : null}
                         <td className="px-3 py-3 font-mono text-secondary-text">
                           {formatNumber(item.currentPrice, 2)}
                         </td>
                         <td className="px-3 py-3 font-mono font-semibold" style={getPriceChangeStyle(item.changePct)}>
                           {formatChangePct(item.changePct)}
                         </td>
-                        <td className="px-3 py-3 font-mono text-secondary-text">
-                          {formatNumber(item.volumeRatio, 2)}
-                        </td>
-                        <td className="px-3 py-3 font-mono text-secondary-text">
-                          {formatNumber(item.turnoverRate, 2)}{isPresent(item.turnoverRate) ? '%' : ''}
-                        </td>
-                        <td className="truncate px-3 py-3 text-secondary-text" title={item.modelUsed || t('stockTrend.noModelTitle')}>
-                          {formatModelName(item.modelUsed, t)}
-                        </td>
+                        {!isFutures ? <>
+                          <td className="px-3 py-3 font-mono text-secondary-text">
+                            {formatNumber(item.volumeRatio, 2)}
+                          </td>
+                          <td className="px-3 py-3 font-mono text-secondary-text">
+                            {formatNumber(item.turnoverRate, 2)}{isPresent(item.turnoverRate) ? '%' : ''}
+                          </td>
+                          <td className="truncate px-3 py-3 text-secondary-text" title={item.modelUsed || t('stockTrend.noModelTitle')}>
+                            {formatModelName(item.modelUsed, t)}
+                          </td>
+                        </> : null}
                         <td className="px-3 py-3">
                           <button
                             type="button"

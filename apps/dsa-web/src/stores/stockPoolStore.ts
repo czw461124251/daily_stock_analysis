@@ -7,7 +7,7 @@ import type { UiLanguage } from '../i18n/uiText';
 import type { AnalysisReport, HistoryItem, HistoryListResponse, ReportLanguage, StockBarItem, StockHistoryFilters, StockHistoryRange, TaskInfo } from '../types/analysis';
 import { getRecentStartDate, getTodayInShanghai, resolveActiveUiLanguage } from '../utils/format';
 import { toAssetAwareCodeKey, type AssetAwareAssetType } from '../utils/stockCode';
-import { isObviouslyInvalidStockQuery, looksLikeStockCode, validateStockCode } from '../utils/validation';
+import { isObviouslyInvalidStockQuery, looksLikeStockCode, normalizeDatedFuturesCodeInput, validateStockCode } from '../utils/validation';
 
 const PAGE_SIZE = 20;
 const STOCK_HISTORY_PAGE_SIZE = 20;
@@ -40,6 +40,11 @@ type CompletedTaskSelectionIntent = {
   selectedReportId: number | undefined;
 };
 
+type SubmittedFuturesSelection = {
+  taskId?: string;
+  manualSelectionSeq: number;
+};
+
 let reportRequestSeq = 0;
 let analyzeRequestSeq = 0;
 let historyRequestSeq = 0;
@@ -52,6 +57,7 @@ let manualSelectionRequestSeq = 0;
 let manualSelectionRequestId = 0;
 const dismissedTaskIds = new Set<string>();
 const pendingCompletedTaskSelectionKeys = new Map<string, CompletedTaskSelectionIntent>();
+let submittedFuturesSelection: SubmittedFuturesSelection | null = null;
 
 export type InlineErrorResolver = (language: UiLanguage) => string;
 
@@ -412,6 +418,21 @@ function consumeCompletedTaskSelection(items: HistoryItem[], selectedReport: Ana
   return latestItem;
 }
 
+function consumeSubmittedFuturesSelection(items: HistoryItem[]): HistoryItem | undefined {
+  const intent = submittedFuturesSelection;
+  if (!intent) return;
+  if (intent.manualSelectionSeq !== manualSelectionRequestSeq) {
+    submittedFuturesSelection = null;
+    return;
+  }
+  if (!intent.taskId || manualSelectionRequestId !== 0) return;
+  // An async analysis is archived with its task ID as the query ID.
+  const selected = items.find((item) => item.queryId === intent.taskId
+    && (item.assetType === 'futures' || item.reportType === 'futures_contract'));
+  if (selected) submittedFuturesSelection = null;
+  return selected;
+}
+
 function isDateInHistoryRange(createdAt: string | undefined, range: StockHistoryRange): boolean {
   if (range === 'all') {
     return true;
@@ -588,7 +609,8 @@ async function fetchHistory(
     });
 
     if (reset) {
-      const latestCompletedTaskItem = consumeCompletedTaskSelection(response.items, get().selectedReport);
+      const latestCompletedTaskItem = consumeSubmittedFuturesSelection(response.items)
+        ?? consumeCompletedTaskSelection(response.items, get().selectedReport);
       const selectedReport = get().selectedReport;
       if (latestCompletedTaskItem && latestCompletedTaskItem.id !== selectedReport?.meta.id) {
         await get().selectHistoryItem(latestCompletedTaskItem.id, false);
@@ -748,11 +770,13 @@ export const useStockPoolStore = create<StockPoolState>((set, get) => ({
   },
 
   refreshHistoryForCompletedTask: async (task) => {
+    const canSelectByAsset = task.reportType !== 'market_review'
+      && task.reportType !== 'futures_contract' && task.assetType !== 'futures';
     await fetchHistory(get, set, {
       reset: true,
       silent: true,
-      selectLatestForStockCode: task.reportType === 'market_review' ? undefined : task.stockCode,
-      selectLatestForStockAssetType: task.reportType === 'market_review' ? null : (task.assetType ?? null),
+      selectLatestForStockCode: canSelectByAsset ? task.stockCode : undefined,
+      selectLatestForStockAssetType: canSelectByAsset ? (task.assetType ?? null) : null,
     });
   },
 
@@ -956,6 +980,7 @@ export const useStockPoolStore = create<StockPoolState>((set, get) => ({
     const state = get();
     const rawStockCode = options?.stockCode ?? state.query;
     const stockCodeInput = rawStockCode.trim();
+    const futuresCode = normalizeDatedFuturesCodeInput(stockCodeInput);
     const stockName = options?.stockName;
     const selectionSource = options?.selectionSource ?? state.selectionSource;
     const originalQuery = (options?.originalQuery ?? state.query).trim();
@@ -970,7 +995,7 @@ export const useStockPoolStore = create<StockPoolState>((set, get) => ({
       return;
     }
 
-    if (selectionSource !== 'autocomplete' && isObviouslyInvalidStockQuery(stockCodeInput)) {
+    if (!futuresCode && selectionSource !== 'autocomplete' && isObviouslyInvalidStockQuery(stockCodeInput)) {
       set(
         buildInlineInputErrorState((lang) => (
           lang === 'en' ? 'Please enter a valid stock code or stock name' : '请输入有效的股票代码或股票名称'
@@ -979,8 +1004,8 @@ export const useStockPoolStore = create<StockPoolState>((set, get) => ({
       return;
     }
 
-    let normalizedStockCode = stockCodeInput;
-    if (selectionSource === 'autocomplete' || looksLikeStockCode(stockCodeInput)) {
+    let normalizedStockCode = futuresCode ?? stockCodeInput;
+    if (!futuresCode && (selectionSource === 'autocomplete' || looksLikeStockCode(stockCodeInput))) {
       const { valid, normalized } = validateStockCode(stockCodeInput, language);
       if (!valid) {
         set(
@@ -1002,8 +1027,23 @@ export const useStockPoolStore = create<StockPoolState>((set, get) => ({
     });
 
     const requestId = ++analyzeRequestSeq;
+    const futuresSelection: SubmittedFuturesSelection | null = futuresCode
+      ? { manualSelectionSeq: manualSelectionRequestSeq }
+      : null;
+    submittedFuturesSelection = futuresSelection;
+    const reconcileFuturesSelection = (taskId: string) => {
+      if (!futuresSelection || submittedFuturesSelection !== futuresSelection) return;
+      futuresSelection.taskId = taskId;
+      const item = consumeSubmittedFuturesSelection(get().historyItems);
+      if (item && get().selectedReport?.meta.id !== item.id) {
+        void get().selectHistoryItem(item.id, false);
+      } else if (submittedFuturesSelection === futuresSelection) {
+        // The task may finish before the submit response arrives or the task stream connects.
+        void get().refreshHistory(true);
+      }
+    };
     try {
-      await analysisApi.analyzeAsync({
+      const accepted = await analysisApi.analyzeAsync({
         stockCode: normalizedStockCode,
         reportType: 'detailed',
         stockName,
@@ -1011,7 +1051,7 @@ export const useStockPoolStore = create<StockPoolState>((set, get) => ({
         selectionSource,
         notify,
         forceRefresh,
-        skills,
+        skills: futuresCode ? undefined : skills,
         ...(options?.reportLanguage !== undefined && { reportLanguage: options.reportLanguage }),
       });
 
@@ -1023,6 +1063,9 @@ export const useStockPoolStore = create<StockPoolState>((set, get) => ({
         query: '',
         selectionSource: 'manual',
       });
+      if (futuresSelection && accepted && 'taskId' in accepted) {
+        reconcileFuturesSelection(accepted.taskId);
+      }
     } catch (error) {
       if (requestId !== analyzeRequestSeq) {
         return;
@@ -1030,9 +1073,11 @@ export const useStockPoolStore = create<StockPoolState>((set, get) => ({
 
       if (error instanceof DuplicateTaskError) {
         set(buildDuplicateErrorState(error.stockCode));
+        reconcileFuturesSelection(error.existingTaskId);
         return;
       }
 
+      if (submittedFuturesSelection === futuresSelection) submittedFuturesSelection = null;
       set({ error: getParsedApiError(error, resolveActiveUiLanguage()) });
     } finally {
       if (requestId === analyzeRequestSeq) {
@@ -1066,6 +1111,7 @@ export const useStockPoolStore = create<StockPoolState>((set, get) => ({
   },
 
   syncTaskFailed: (task) => {
+    if (submittedFuturesSelection?.taskId === task.taskId) submittedFuturesSelection = null;
     get().syncTaskUpdated(task);
     const error = task.error
       ? getParsedApiError(task.error)
@@ -1146,6 +1192,7 @@ export const useStockPoolStore = create<StockPoolState>((set, get) => ({
     activeTaskLocalRevision += 1;
     dismissedTaskIds.clear();
     pendingCompletedTaskSelectionKeys.clear();
+    submittedFuturesSelection = null;
     set({ ...initialState });
   },
 

@@ -29,6 +29,7 @@ class TaskStatusEnum(str, Enum):
 
 
 AnalysisPhase = Literal["auto", "premarket", "intraday", "postmarket"]
+TaskAssetType = Literal["stock", "index", "futures"]
 
 
 class AnalyzeRequest(BaseModel):
@@ -36,13 +37,13 @@ class AnalyzeRequest(BaseModel):
     
     stock_code: Optional[str] = Field(
         None, 
-        description="单只股票代码", 
+        description="股票代码、指数代码或国内期货合约代码",
         json_schema_extra={"example": "600519"},
     )
     stock_codes: Optional[List[str]] = Field(
         None, 
-        description="多只股票代码（与 stock_code 二选一）",
-        json_schema_extra={"example": ["600519", "000858"]},
+        description="一组股票、指数或国内期货合约代码",
+        json_schema_extra={"example": ["600519", "SHFE.BR2701"]},
     )
     report_type: str = Field(
         "detailed",
@@ -211,6 +212,7 @@ class TaskAccepted(BaseModel):
     )
     message: Optional[str] = Field(None, description="提示信息")
     analysis_phase: AnalysisPhase = Field("auto", description="请求的分析阶段")
+    asset_type: Optional[TaskAssetType] = Field(None, description="分析资产类型")
     
     model_config = ConfigDict(json_schema_extra={
         "example": {
@@ -235,9 +237,9 @@ class BatchTaskAcceptedItem(BaseModel):
     )
     message: Optional[str] = Field(None, description="提示信息")
     analysis_phase: AnalysisPhase = Field("auto", description="请求的分析阶段")
-    asset_type: Optional[Literal["stock", "index"]] = Field(
+    asset_type: Optional[TaskAssetType] = Field(
         None,
-        description="parser 来源的可选资产类型（stock/index）；由已提交的 analysis_target 透传，旧客户端可缺省",
+        description="根据已提交的 analysis_target 识别的资产类型",
     )
 
     model_config = ConfigDict(json_schema_extra={
@@ -351,6 +353,7 @@ class TaskStatus(BaseModel):
         description="错误信息（仅在 failed 时存在）"
     )
     stock_name: Optional[str] = Field(None, description="股票名称")
+    asset_type: Optional[TaskAssetType] = Field(None, description="分析资产类型")
     original_query: Optional[str] = Field(None, description="用户原始输入")
     selection_source: Optional[str] = Field(
         None,
@@ -411,9 +414,9 @@ class TaskInfo(BaseModel):
         None,
         description="大盘复盘任务实际执行的 canonical 市场范围",
     )
-    asset_type: Optional[Literal["stock", "index"]] = Field(
+    asset_type: Optional[TaskAssetType] = Field(
         None,
-        description="parser 来源的可选资产类型（stock/index）；由已提交的 analysis_target 透传，旧客户端可缺省",
+        description="根据已提交的 analysis_target 识别的资产类型",
     )
     
     model_config = ConfigDict(json_schema_extra={

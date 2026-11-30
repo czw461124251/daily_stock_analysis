@@ -51,6 +51,8 @@ class BacktestRepository:
         force: bool,
     ) -> List[AnalysisHistory]:
         """Return AnalysisHistory rows eligible for backtest."""
+        from src.services.cn_futures_analysis_service import FUTURES_CONTRACT_REPORT_TYPE
+
         cutoff_dt = datetime.now() - timedelta(days=min_age_days)
 
         with self.db.get_session() as session:
@@ -60,7 +62,7 @@ class BacktestRepository:
             conditions.append(
                 or_(
                     AnalysisHistory.report_type.is_(None),
-                    AnalysisHistory.report_type != MARKET_REVIEW_REPORT_TYPE,
+                    AnalysisHistory.report_type.not_in((MARKET_REVIEW_REPORT_TYPE, FUTURES_CONTRACT_REPORT_TYPE)),
                 )
             )
 
@@ -98,6 +100,8 @@ class BacktestRepository:
         same date-filtered result query. Updating the stored result date keeps
         rerun and query semantics aligned without inserting duplicate rows.
         """
+        from src.services.cn_futures_analysis_service import FUTURES_CONTRACT_REPORT_TYPE
+
         cutoff_dt = datetime.now() - timedelta(days=min_age_days)
 
         with self.db.get_session() as session:
@@ -107,7 +111,7 @@ class BacktestRepository:
                 BacktestResult.engine_version == engine_version,
                 or_(
                     AnalysisHistory.report_type.is_(None),
-                    AnalysisHistory.report_type != MARKET_REVIEW_REPORT_TYPE,
+                    AnalysisHistory.report_type.not_in((MARKET_REVIEW_REPORT_TYPE, FUTURES_CONTRACT_REPORT_TYPE)),
                 ),
             ]
             if code:

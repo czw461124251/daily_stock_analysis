@@ -57,6 +57,7 @@ from api.v1.schemas.history import (
 )
 from api.v1.schemas.run_flow import RunFlowSnapshot
 from data_provider.base import canonical_stock_code, normalize_stock_code
+from data_provider.cn_futures_fetcher import parse_cn_futures_contract
 from src.data.stock_index_loader import resolve_index_stock_code
 from src.config import Config
 from src.core.market_review_lock import (
@@ -77,7 +78,7 @@ from src.market_phase_summary import (
     rebuild_market_phase_summary_for_stock_code,
 )
 from src.services.stock_code_utils import is_code_like, resolve_index_stock_code_for_analysis
-from src.services.stock_list_parser import ParseStatus, parse_analysis_target
+from src.services.stock_list_parser import AnalysisTarget, ParseStatus, parse_analysis_target
 from src.report_language import get_localized_stock_name, normalize_report_language
 from src.schemas.decision_action import build_action_fields
 from src.services.name_to_code_resolver import resolve_name_to_code
@@ -125,7 +126,7 @@ def _get_task_trace_id(task: Any) -> Optional[str]:
 def _task_asset_type(task: Any) -> Optional[str]:
     """Return the task's optional asset type only when it is a real literal.
 
-    The Pydantic literal domain (``stock``/``index``) is the only allowed set:
+    The Pydantic literal domain is the only allowed set:
     real in-domain strings pass through verbatim. Legacy mock/proxy tasks whose
     ``getattr`` yields a ``MagicMock`` child, and missing values, degrade to
     ``None`` so schema defaults keep legacy responses unchanged. Genuine
@@ -135,7 +136,7 @@ def _task_asset_type(task: Any) -> Optional[str]:
     raw = getattr(task, "asset_type", None)
     if not isinstance(raw, str):
         return None
-    if raw in {"stock", "index"}:
+    if raw in {ParseStatus.STOCK, ParseStatus.INDEX, ParseStatus.FUTURES}:
         return raw
     # 任何真实字符串只要不精确等于字面量域（含空串、纯空白、大小写或带
     # 空格形态）都必须记录 warning 后降级，避免静默掩盖漂移；仅非字符串
@@ -265,8 +266,8 @@ def _resolve_analysis_input(raw_value: str):
     """
     Resolve one analysis request input into ``(code, analysis_target)``.
 
-    Code-like tokens go through :func:`parse_analysis_target` (the single
-    asset-type authority): registered indices keep their structured
+    Exact futures contract codes resolve before equity normalization.
+    Other code-like tokens go through :func:`parse_analysis_target`: registered indices keep their structured
     ``AnalysisTarget`` (canonical id + index semantics), unsupported targets
     (e.g. unregistered ``930956.CSI``) are surfaced with their reason so the
     caller can reject them explicitly, and stock tokens keep the legacy
@@ -277,12 +278,25 @@ def _resolve_analysis_input(raw_value: str):
     if not text:
         return None
 
+    normalized_text = unicodedata.normalize("NFKC", text).strip()
+    contract = parse_cn_futures_contract(normalized_text)
+    if contract is not None:
+        code, exchange = contract
+        canonical_id = f"{exchange}.{code}"
+        return (canonical_id, AnalysisTarget(
+            raw_input=text,
+            asset_type=ParseStatus.FUTURES,
+            canonical_id=canonical_id,
+            display_code=code,
+            exchange=exchange,
+        ))
+
     # CSI explicit forms (``csi930955`` / ``930955.CSI`` / ``CSI930955``) are
     # explicit code forms but ``is_code_like`` does not recognise the ``.CSI``
     # suffix; route them through parse_analysis_target so registered CSI
     # converges to its canonical index identity and unregistered CSI surfaces
     # as an explicit unsupported error (never a name-resolution fallback).
-    normalized_csi = unicodedata.normalize("NFKC", text).strip().casefold()
+    normalized_csi = normalized_text.casefold()
     if re.fullmatch(r"(?:csi\d{6}|\d{6}\.csi)", normalized_csi):
         target = parse_analysis_target(text)
         if target.asset_type == ParseStatus.INDEX:
@@ -341,11 +355,11 @@ def _resolve_analysis_input(raw_value: str):
             "model": Union[TaskAccepted, BatchTaskAcceptedResponse],
         },
         400: {"description": "请求参数错误", "model": ErrorResponse},
-        409: {"description": "股票正在分析中，拒绝重复提交", "model": DuplicateTaskErrorResponse},
+        409: {"description": "目标正在分析中，拒绝重复提交", "model": DuplicateTaskErrorResponse},
         500: {"description": "分析失败", "model": ErrorResponse},
     },
-    summary="触发股票分析",
-    description="启动 AI 智能分析任务，支持同步和异步模式。异步模式下相同股票代码不允许重复提交。"
+    summary="触发分析",
+    description="启动股票、指数或国内期货合约分析，支持同步和异步模式。异步模式下相同目标不允许重复提交。"
 )
 def trigger_analysis(
         request: AnalyzeRequest,
@@ -412,10 +426,8 @@ def trigger_analysis(
         if target is not None and target.asset_type == ParseStatus.UNSUPPORTED:
             rejected_entries.append((code, target))
             continue
-        # 去重键按 asset_type 分支：INDEX 用 canonical_id（指数与同码股票不折叠、
-        # CSI alias 收敛），STOCK 保持 normalize_stock_code 既有语义
-        # （'600519' 与 '600519.SH' 合并）。
-        if target is not None and target.asset_type == ParseStatus.INDEX:
+        # Structured targets keep their identity across aliases. Stocks keep legacy normalization.
+        if target is not None and target.asset_type in (ParseStatus.INDEX, ParseStatus.FUTURES):
             norm = target.canonical_id
         else:
             norm = normalize_stock_code(code)
@@ -563,10 +575,11 @@ def _handle_async_analysis_batch(
             status="pending",
             message=accepted[0].message,
             analysis_phase=accepted[0].analysis_phase,
+            asset_type=accepted[0].asset_type if accepted[0].asset_type == ParseStatus.FUTURES else None,
         )
         return JSONResponse(
             status_code=202,
-            content=task_accepted.model_dump()
+            content=task_accepted.model_dump(exclude={"asset_type"} if task_accepted.asset_type is None else None)
         )
     
     # 批量：返回汇总结果（rejected 仅 async 批量返回）
@@ -598,11 +611,29 @@ def _handle_sync_analysis(
     直接执行分析，等待完成后返回结果
     """
     import uuid
-    from src.services.analysis_service import AnalysisService
     
     query_id = uuid.uuid4().hex
     
     try:
+        if analysis_target is not None and analysis_target.asset_type == ParseStatus.FUTURES:
+            from src.services.cn_futures_analysis_service import analyze_cn_futures_contract
+
+            try:
+                result = analyze_cn_futures_contract(
+                    stock_code,
+                    query_id=query_id,
+                    report_type=request.report_type,
+                    send_notification=request.notify,
+                    report_language=request.report_language,
+                )
+            except ValueError as exc:
+                raise api_error(500, "analysis_failed", str(exc)) from exc
+            if not result:
+                raise api_error(500, "analysis_failed", f"分析期货合约 {stock_code} 失败")
+            return AnalysisResultResponse.model_validate(result)
+
+        from src.services.analysis_service import AnalysisService
+
         service = AnalysisService()
         result = service.analyze_stock(
             stock_code=stock_code,
@@ -1084,10 +1115,6 @@ def _build_task_analysis_result(task: Any) -> AnalysisResultResponse:
         payload["trace_id"] = _get_task_trace_id(task) or task.task_id
     if not payload.get("stock_code"):
         payload["stock_code"] = task.stock_code
-    display_stock_code = _display_stock_code_from_index(payload.get("stock_code"))
-    if display_stock_code:
-        payload["stock_code"] = display_stock_code
-
     if not payload.get("stock_name") and getattr(task, "stock_name", None):
         payload["stock_name"] = task.stock_name
 
@@ -1098,6 +1125,13 @@ def _build_task_analysis_result(task: Any) -> AnalysisResultResponse:
             or _datetime_to_iso(getattr(task, "completed_at", None))
             or datetime.now().isoformat()
         )
+
+    if _task_asset_type(task) == ParseStatus.FUTURES:
+        return AnalysisResultResponse.model_validate(payload)
+
+    display_stock_code = _display_stock_code_from_index(payload.get("stock_code"))
+    if display_stock_code:
+        payload["stock_code"] = display_stock_code
 
     report_data = payload.get("report")
     stock_code = payload.get("stock_code")
@@ -1224,6 +1258,7 @@ def get_analysis_status(task_id: str) -> TaskStatus:
             region=task.region,
             error=task.error,
             stock_name=task.stock_name,
+            asset_type=_task_asset_type(task),
             original_query=task.original_query,
             selection_source=task.selection_source,
             analysis_phase=task.analysis_phase,
@@ -1274,6 +1309,21 @@ def get_analysis_status(task_id: str) -> TaskStatus:
                     error=None,
                     stock_name=record.name,
                 )
+
+            if asset_type_from_canonical_code(record.code) == ParseStatus.FUTURES:
+                from src.services.cn_futures_analysis_service import build_saved_cn_futures_analysis_result
+
+                result_payload = build_saved_cn_futures_analysis_result(record)
+                if result_payload is not None:
+                    return TaskStatus(
+                        task_id=task_id,
+                        trace_id=result_payload.get("trace_id") or task_id,
+                        status="completed",
+                        progress=100,
+                        result=AnalysisResultResponse.model_validate(result_payload),
+                        stock_name=record.name,
+                        asset_type=ParseStatus.FUTURES,
+                    )
 
             model_used = normalize_model_used(
                 (raw_result or {}).get("model_used") if isinstance(raw_result, dict) else None

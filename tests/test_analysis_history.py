@@ -1414,6 +1414,44 @@ class AnalysisHistoryTestCase(unittest.TestCase):
         stock_report2 = get_history_detail(str(stock_id2), db_manager=self.db)
         self.assertEqual(stock_report2.meta.asset_type, "stock")
 
+    def test_futures_history_restores_exact_contract_and_skips_equity_backtest(self) -> None:
+        from src.repositories.backtest_repo import BacktestRepository
+        from src.services.cn_futures_analysis_service import FUTURES_CONTRACT_REPORT_TYPE
+
+        markdown = "## 丁二烯橡胶 BR2701\n\n- 报价来源 · 交易所"
+        contract = {"code": "SHFE.BR2701", "name": "丁二烯橡胶", "exchange": "SHFE",
+                    "quote": {"price": 15440, "change_pct": 0.0}, "markdown": markdown}
+        result = AnalysisResult(
+            code="SHFE.BR2701", name="丁二烯橡胶", sentiment_score=None,
+            trend_prediction="", operation_advice="", analysis_summary="盘后快照", raw_response=markdown,
+        )
+        record_id = self.db.save_analysis_history(
+            result, "futures-history", FUTURES_CONTRACT_REPORT_TYPE, None,
+            context_snapshot={"futures_analysis": contract},
+        )
+        self.assertGreater(record_id, 0)
+        equity_id = self.db.save_analysis_history(self._build_result(), "equity-history", "detailed", None)
+        service = HistoryService(self.db)
+        for code in ("BR2701", "shfe.br2701", "BR2701.SHFE"):
+            items = service.get_history_list(stock_code=code)["items"]
+            self.assertEqual([(item["id"], item["asset_type"], item["change_pct"]) for item in items],
+                             [(record_id, "futures", 0.0)])
+        self.assertEqual(service.get_history_list(stock_code="BR2702")["items"], [])
+        report = get_history_detail(str(record_id), db_manager=self.db)
+        self.assertEqual(report.meta.asset_type, "futures")
+        self.assertEqual(report.meta.current_price, 15440)
+        self.assertIsNone(report.summary.sentiment_score)
+        self.assertIsNone(report.strategy)
+        self.assertEqual(report.details.futures_analysis, contract)
+        self.assertEqual(service.get_markdown_report(str(record_id)), markdown)
+        stock_bar = get_stock_bar(start_date=None, end_date=None, limit=20, db_manager=self.db)
+        self.assertEqual([(item.asset_type, item.analysis_count) for item in stock_bar.items
+                          if item.stock_code == "SHFE.BR2701"], [("futures", 1)])
+        candidates = BacktestRepository(self.db).get_candidates(
+            code=None, min_age_days=0, limit=20, eval_window_days=5, engine_version="test", force=True,
+        )
+        self.assertEqual([item.id for item in candidates], [equity_id])
+
     def test_history_detail_omits_asset_type_for_market_review(self) -> None:
         """Market review records must omit the optional asset_type field."""
         if get_history_detail is None:

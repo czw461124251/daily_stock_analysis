@@ -52,9 +52,9 @@ class HistoryItem(BaseModel):
         description="本次分析市场阶段低敏摘要",
     )
     created_at: Optional[str] = Field(None, description="创建时间")
-    asset_type: Optional[Literal["stock", "index"]] = Field(
+    asset_type: Optional[Literal["stock", "index", "futures"]] = Field(
         None,
-        description="后端权威资产类型（stock/index）；由持久化代码经 parser 生成。旧客户端与 market review 可缺省。",
+        description="后端资产类型（stock/index/futures），由持久化代码确定。大盘复盘可缺省。",
     )
 
     model_config = ConfigDict(json_schema_extra={
@@ -153,9 +153,9 @@ class ReportMeta(BaseModel):
         None,
         description="本次分析市场阶段低敏摘要",
     )
-    asset_type: Optional[Literal["stock", "index"]] = Field(
+    asset_type: Optional[Literal["stock", "index", "futures"]] = Field(
         None,
-        description="后端权威资产类型（stock/index）；指数报告用于隐藏 stock-only 自选操作。market review 与旧客户端可缺省。",
+        description="后端资产类型（stock/index/futures）。大盘复盘可缺省。",
     )
 
 
@@ -282,6 +282,7 @@ class ReportDetails(BaseModel):
     sector_rankings: Optional[Any] = Field(None, description="板块涨跌榜（结构 {top, bottom}）")
     concept_rankings: Optional[Any] = Field(None, description="概念板块涨跌榜（结构 {top, bottom}）")
     market_structure: Optional[Any] = Field(None, description="市场结构上下文（题材层 + 个股位置层）")
+    futures_analysis: Optional[Dict[str, Any]] = Field(None, description="国内期货合约分析的行情和历史日线快照")
 
     @model_validator(mode="after")
     def populate_context_derived_details(self) -> "ReportDetails":
@@ -382,9 +383,9 @@ class StockBarItem(BaseModel):
         None,
         description="最新分析市场阶段低敏摘要",
     )
-    asset_type: Optional[Literal["stock", "index"]] = Field(
+    asset_type: Optional[Literal["stock", "index", "futures"]] = Field(
         None,
-        description="后端权威资产类型（stock/index）；由持久化代码经 parser 生成。旧客户端可缺省。",
+        description="后端资产类型（stock/index/futures），由持久化代码确定。",
     )
     model_config = ConfigDict(json_schema_extra={
         "example": {

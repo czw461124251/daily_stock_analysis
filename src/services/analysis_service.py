@@ -37,14 +37,12 @@ logger = logging.getLogger(__name__)
 
 
 def asset_type_from_canonical_code(code: Any) -> Optional[str]:
-    """Derive the authoritative ``asset_type`` for a canonical stock/index code.
+    """Derive the authoritative asset type for an analysis code.
 
-    Uses :func:`parse_analysis_target` — the single asset-type authority — on
-    the *canonical* code, never the display code, so ``sh000016`` (index) and
-    bare ``000016`` (stock) are distinguished by the parser rather than by
-    display normalization. Returns ``None`` for market review / empty /
-    unsupported codes, so legacy clients and market reviews simply omit the
-    optional field.
+    Recognizes dated futures contracts with the futures parser and delegates
+    stocks and indices to the stock parser. Use the persisted code to preserve
+    identities such as ``sh000016`` (index) and ``000016`` (stock). The optional
+    field is absent for market reviews, empty codes and unsupported assets.
     """
     text = str(code or "").strip()
     if not text:
@@ -52,8 +50,11 @@ def asset_type_from_canonical_code(code: Any) -> Optional[str]:
     if text.upper() == "MARKET":
         return None
 
+    from data_provider.cn_futures_fetcher import parse_cn_futures_contract
     from src.services.stock_list_parser import ParseStatus, parse_analysis_target
 
+    if parse_cn_futures_contract(text) is not None:
+        return "futures"
     target = parse_analysis_target(text)
     if target.asset_type == ParseStatus.INDEX:
         return "index"

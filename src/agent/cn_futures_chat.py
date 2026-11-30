@@ -123,6 +123,9 @@ class CnFuturesChatResult:
     success: bool = True
     error: str | None = None
     backend: str = _STAGE
+    quote: dict | None = None
+    history: dict | None = None
+    technical: dict | None = None
 
     @property
     def tool_calls(self) -> int:
@@ -247,8 +250,23 @@ def _run_tool(tool, handler, validate, *, identity, arguments, step, on_progress
     }
 
 
+def _summarize_technical(history: dict | None) -> dict:
+    rows = history["rows"] if history else []
+    ranges = [(_number(row.get("low")), _number(row.get("high"))) for row in rows[-20:]]
+    ranges = [(low, high) for low, high in ranges if low is not None and high is not None and low <= high]
+    return {
+        **{f"ma{period}": mean(row["close"] for row in rows[-period:]) if len(rows) >= period else None
+           for period in (5, 10, 20)},
+        "range_low": min((low for low, _ in ranges), default=None),
+        "range_high": max((high for _, high in ranges), default=None),
+        "range_sessions": len(ranges),
+        "latest_bar_date": rows[-1]["date"] if rows else None,
+    }
+
+
 def _render_answer(
     code: str, exchange: str, name: str | None, quote: dict | None, history: dict | None, language: str, message: str,
+    technical_summary: dict,
 ) -> str:
     language_index = ("zh", "en", "ko").index(normalize_report_language(language))
     text = {key: names[language_index] for key, names in _COPY.items()}
@@ -305,21 +323,18 @@ def _render_answer(
         return "\n".join(lines)
 
     for period in (5, 20):
-        if len(rows) >= period:
-            average = mean(row["close"] for row in rows[-period:])
+        average = technical_summary[f"ma{period}"]
+        if average is not None:
             change = (latest["close"] / average - 1) * 100 if average else None
             lines.append(text["moving_average"].format(
                 period=period, average=_format_number(average), change=_format_number(change, percentage=True),
             ))
-    if technical or trading_context:
-        ranges = [(_number(row.get("low")), _number(row.get("high"))) for row in rows[-20:]]
-        ranges = [(low, high) for low, high in ranges if low is not None and high is not None and low <= high]
-        if len(ranges) >= 5:
-            lines.extend(["", text["observed_range"].format(
-                period=len(ranges),
-                low=_format_number(min(low for low, _ in ranges)),
-                high=_format_number(max(high for _, high in ranges)),
-            )])
+    if (technical or trading_context) and technical_summary["range_sessions"] >= 5:
+        lines.extend(["", text["observed_range"].format(
+            period=technical_summary["range_sessions"],
+            low=_format_number(technical_summary["range_low"]),
+            high=_format_number(technical_summary["range_high"]),
+        )])
     if trading_context:
         lines.extend(["", text["decision_context"]])
 
@@ -358,7 +373,10 @@ def run_cn_futures_chat(
         quote, quote_trace = quote_task.result()
         history, history_trace = history_task.result()
     name = _text((quote or {}).get("name")) or _text((history or {}).get("name"))
-    content = _render_answer(canonical_code, exchange, name, quote, history, language, message)
+    technical = _summarize_technical(history)
+    content = _render_answer(canonical_code, exchange, name, quote, history, language, message, technical)
     status = "success" if quote is not None and history is not None else "partial" if quote or history else "failed"
     on_progress(stream_event("stage_done", stage=_STAGE, status=status))
-    return CnFuturesChatResult(content, canonical_code, name, [quote_trace, history_trace])
+    return CnFuturesChatResult(
+        content, canonical_code, name, [quote_trace, history_trace], quote=quote, history=history, technical=technical,
+    )

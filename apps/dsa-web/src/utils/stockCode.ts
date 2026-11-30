@@ -132,7 +132,7 @@ export function includesStockCode(
 // is deliberately NOT changed and is NOT applied to index identities — it
 // would strip the `sh`/`sz`/`csi` prefix and re-fold the index with its stock.
 
-export type AssetAwareAssetType = 'stock' | 'index';
+export type AssetAwareAssetType = 'stock' | 'index' | 'futures';
 
 export interface RegisteredIndexIdentity {
   canonicalCode: string;
@@ -168,6 +168,7 @@ function foldIndexKey(code: string): string {
  * - `assetType === 'index'` -> case-folded canonical bucket (never runs stock
  *   normalization, so `sh000016` stays distinct from stock `000016`; never
  *   regex-derives a canonical from an alias form).
+ * - `assetType === 'futures'` -> distinct bucket for the exact contract code.
  * - otherwise (stock or unknown) -> existing stock normalization semantics.
  */
 export function toAssetAwareCodeKey(
@@ -176,6 +177,7 @@ export function toAssetAwareCodeKey(
 ): string {
   const trimmed = (code ?? '').trim();
   if (!trimmed) return '';
+  if (assetType === 'futures') return `futures:${trimmed.toUpperCase()}`;
   if (assetType === 'index') {
     return foldIndexKey(trimmed);
   }
