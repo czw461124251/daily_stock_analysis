@@ -12,7 +12,7 @@
 ## 1. 硬规则
 
 - 遵循目录边界：后端 `src/`、`data_provider/`、`api/`、`bot/`；Web `apps/dsa-web/`；桌面端 `apps/dsa-desktop/`；部署与流水线 `scripts/`、`.github/workflows/`、`docker/`。
-- 未经明确确认，不执行 `git commit`、`git tag`、`git push`；commit message 使用英文，不添加 `Co-Authored-By`。
+- 每次完成代码、配置或文档修改后，执行适用验证，将本次改动提交并推送至本项目配置的 GitHub 远端。这是项目内的常规交付步骤。创建标签、发布版本与合并 PR 仍需单独授权。
 - 不写死密钥、账号、路径、模型名、端口或环境差异逻辑；优先复用现有模块、配置入口、脚本和测试，不新增平行实现。
 - 默认稳定性优先，克制与当前任务无关的重构；禁止在仓库工作树内创建 `git worktree`（临时 worktree 放仓库外目录）。
 - 新增或变更配置项/环境变量时，必须同步 `.env.example` 与相关文档，并评估本地、Docker、GitHub Actions、API、Web、Desktop 影响。
@@ -22,9 +22,11 @@
 - 修改报告格式、报告渲染或 Web UI 界面时，PR 描述须附受影响报告/页面截图（涉及前后差异优先附前后对比），无法截图时写明原因与可复现替代证据；一次性验收截图不得作为仓库文件合入。
 - 运行日志（`logger.*` / `logging.*`）统一使用简洁英文（由 `scripts/check_english_logs.py` 校验）；用户可见分析报告、推送通知、机器人回复与 Web UI 继续保留多语言配置（如 `REPORT_LANGUAGE`）；注释与 docstring 以清晰准确为准，与文件语境保持一致。
 
-### 1.1 PR 标题规范（非阻断建议）
+### 1.1 Git 提交与推送规范
 
-- 推荐 `<类型>: <修改内容>`（`fix`/`feat`/`refactor`/`docs`/`chore`/`test`/`ci`），不添加 `[codex]`、`codex`、`autocode`、`copilot` 等工具前缀；仅作协作提示，不作为合入阻断项。
+- 提交标题使用 `类型(模块): 中文说明`，如 `feat(market-review): 新增国内期货复盘`、`fix(web): 修复复盘历史重跑范围`。类型与变更性质一致，模块使用仓库内易辨认的英文名称，说明写清实际修改。PR 标题也推荐沿用此格式。
+- 涉及多处改动、接口契约或配置行为时，在提交正文中写明改动内容与验证结果。提交信息不添加工具前缀或 `Co-Authored-By`。
+- 按任务暂存相关文件或代码段，提交前检查暂存区。推送到当前分支配置的 GitHub 上游，核对远端分支包含本次提交并在交付时给出提交编号。推送遇到保护规则、冲突或权限错误时保留已完成的本地提交，说明阻塞原因。禁止强制推送、覆盖他人提交或把无关改动一起提交。
 
 ### 1.2 贡献质量底线与 Review 反馈收敛
 
@@ -104,7 +106,7 @@ python scripts/check_ai_assets.py
 
 - 仓库内置 skill：`.agents/skills/analyze-pr/SKILL.md`、`.agents/skills/analyze-issue/SKILL.md`、`.agents/skills/fix-issue/SKILL.md`；`.claude/skills/` 保留同步副本，兼容 Claude Code。
 - 每次 PR 创建/更新、PR 审查或 Issue 分析前，必须先刷新基线：检查 `git status --short` 并执行 `git fetch --all --prune`；**仅当**工作区干净且当前分支可 fast-forward 时执行 `git pull --ff-only`。否则不得强行切分支、stash、reset 或覆盖本地状态，改用已 fetch 的远端 refs/PR head 分析并记录本地 HEAD 与远端基线。
-- 除上述安全 fast-forward 同步外，不得未经确认执行 `git pull`、`git push`、`git tag`、`gh pr create/merge/close`。
+- 常规提交和推送按 §1.1 执行。除上述安全 fast-forward 同步外，`git pull`、`git tag`、`gh pr create/merge/close` 仍需明确授权。
 - PR 审查遵循 `.agents/skills/analyze-pr/SKILL.md`（文件覆盖账本 + 14 维影响面清单 + 因果链 + 描述与 diff 核对）。
 - **合入阻断条件**（仅限以下情形；§0 的产品减法/必要性评估属于维护者取舍建议，不单独作为硬阻断）：
   - 正确性或安全性问题
